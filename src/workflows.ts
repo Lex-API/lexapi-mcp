@@ -1086,6 +1086,8 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
   }
 
   const hits: Obj[] = [];
+  // Hits arrive in completion order; ties are broken by the order searched instead.
+  const searchOrder = new Map<Obj, number>();
   // Set when no further national search can succeed for this account.
   let nationalStopped: Failure | undefined;
   const body = compact({ query: a.query, limit, min_score: a.min_score });
@@ -1120,6 +1122,7 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
     // When no hit reaches the floor, the API returns its closest matches
     // anyway (with a hint); each of them is marked, never passed as a match.
     const shaped = rows.map((row) => mergedHit(s, row, b.attribution, minScore));
+    for (const h of shaped) searchOrder.set(h, searches.indexOf(s));
     const below = shaped.filter((h) => h.belowMinScore === true).length;
     Object.assign(s.report, compact({
       status: 'ok',
@@ -1140,7 +1143,9 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
 
   // One list: every hit that reached the floor before any that did not, each
   // group best score first. The sort is stable: equal scores keep the order searched.
-  hits.sort((x, y) => Number(x.belowMinScore === true) - Number(y.belowMinScore === true) || scoreOf(y) - scoreOf(x));
+  hits.sort((x, y) => Number(x.belowMinScore === true) - Number(y.belowMinScore === true)
+    || scoreOf(y) - scoreOf(x)
+    || (searchOrder.get(x) ?? 0) - (searchOrder.get(y) ?? 0));
   const results: Obj[] = [];
   let used = 0;
   for (const h of hits) {
@@ -1165,8 +1170,10 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
     out.belowMinScore = {
       results: belowShown,
       searches: weak,
-      note: belowShown === results.length
+      note: belowShown === results.length && ran === searches.length
         ? `No search found a hit with a score of at least minScore ${minScore}. Every result is a closest match below it (belowMinScore: true), not a match: do not treat them as sources for an answer. Say that nothing relevant was found, or rephrase the query as a fuller sentence and search again.`
+        : belowShown === results.length
+          ? `No search that ran found a hit with a score of at least minScore ${minScore}, and some searches did not run (sources). Every result is a closest match below it (belowMinScore: true), not a match: do not treat them as sources for an answer.`
         : `${belowShown} of ${results.length} results are closest matches below minScore ${minScore} (belowMinScore: true), returned because their search found nothing at or above it; they are listed after every hit that reached it. Do not treat them as sources for an answer.`,
     };
   }
@@ -1212,8 +1219,14 @@ function mergedHit(s: Search, row: Obj, responseAttribution: unknown, minScore: 
     // Sent only on a national decision, and only as false: its recorded end of validity has passed.
     hit.inForce = inForce;
   }
-  // Compared on the score as sent, before rounding.
-  if (typeof row.score === 'number' && Number.isFinite(row.score) && row.score < minScore) hit.belowMinScore = true;
+  // Compared on the score as sent, before rounding. A hit without a score is
+  // not known to reach the floor. A marked score is shown rounded down, so it
+  // never reads as reaching the floor (0.6999 is 0.699, not 0.7).
+  const raw = typeof row.score === 'number' && Number.isFinite(row.score) ? row.score : undefined;
+  if (raw !== undefined ? raw < minScore : minScore > 0) {
+    hit.belowMinScore = true;
+    if (raw !== undefined) hit.score = Math.floor(raw * 1000) / 1000;
+  }
   // The source and its licence stay with every national hit.
   if (!eu && !hit.attribution && typeof responseAttribution === 'string' && responseAttribution) hit.attribution = responseAttribution;
   return hit;

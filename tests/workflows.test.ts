@@ -1334,7 +1334,7 @@ describe('lex_research', () => {
         : { body: { success: true, results: [legis(15), legis(18)] } }; // 0.75, 0.72
     });
     expect(data.results.map((h: any) => [h.jurisdiction, h.score, h.belowMinScore])).toEqual([
-      ['EU', 0.75, undefined], ['EU', 0.72, undefined], ['DE', 0.7, true], ['DE', 0.68, true], ['DE', 0.56, true],
+      ['EU', 0.75, undefined], ['EU', 0.72, undefined], ['DE', 0.699, true], ['DE', 0.68, true], ['DE', 0.56, true],
     ]);
     expect(data.sources[1]).toMatchObject({ jurisdiction: 'DE', status: 'ok', hits: 3, hitsBelowMinScore: 3, hint });
     expect(data.sources[0].hitsBelowMinScore).toBeUndefined();
@@ -1352,6 +1352,24 @@ describe('lex_research', () => {
     for (const h of data.results) expect(h.belowMinScore).toBe(true);
     expect(data.belowMinScore).toMatchObject({ results: 3, searches: ['EU legislation', 'EU case_law'] });
     expect(data.belowMinScore.note).toMatch(/^No search found a hit with a score of at least minScore 0\.7\. Every result is a closest match below it/);
+  });
+
+  it('nothing reached the floor but a search did not run: the note does not say nothing relevant exists', async () => {
+    const { data } = await call('lex_research', { query: 'qwzx blorft' }, (c) => (kindOf(c) === 'legislation'
+      ? { body: { success: true, hint: 'Best-effort results', results: [legis(1, { score: 0.5 })] } }
+      : rateLimited()));
+    expect(data.incomplete).toBe(true);
+    expect(data.belowMinScore.note).toMatch(/^No search that ran found a hit .*some searches did not run/);
+    expect(data.belowMinScore.note).not.toMatch(/Say that nothing relevant was found/);
+  });
+
+  it('a hit without a score is marked below the floor and ranked after every scored match', async () => {
+    const { data } = await call('lex_research', { query: 'right to erasure' }, (c) => (kindOf(c) === 'legislation'
+      ? { body: { success: true, results: [legis(1, { score: null }), legis(2, { score: 0.8 })] } }
+      : { body: { success: true, results: [euCase(0.69)] } }));
+    expect(data.results.map((h: any) => [h.kind, h.belowMinScore === true])).toEqual([
+      ['legislation', false], ['case_law', true], ['legislation', true],
+    ]);
   });
 
   it('the floor follows min_score; min_score 0 marks nothing', async () => {
