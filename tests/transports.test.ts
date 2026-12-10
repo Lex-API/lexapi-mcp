@@ -117,6 +117,7 @@ describe('MCP protocol (in-memory)', () => {
     // read-only tools (24 characters each): measured 68.60k; limit 69.1k.
     // lex_test_webhook says its request cannot be recalled and the secret
     // argument of lex_create_webhook says to leave it out: measured 68.74k.
+    // lex_research says how hits below min_score are marked: measured 69.0k.
     expect(listJson.length).toBeLessThan(69_100);
     expect(listJson).not.toContain(String(Number.MAX_SAFE_INTEGER));
     // [tool, parameter, minimum], as a client receives them.

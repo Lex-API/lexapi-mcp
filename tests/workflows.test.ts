@@ -1315,6 +1315,81 @@ describe('lex_research', () => {
     expect(data.scoreNote).toMatch(/separate indexes/);
   });
 
+  it('hits above the floor carry no below-floor marks; minScore is reported', async () => {
+    const { data } = await call('lex_research', { query: 'right to erasure' }, (c) => (kindOf(c) === 'legislation'
+      ? { body: { success: true, results: [legis(1), legis(2)] } }
+      : { body: { success: true, results: [euCase(0.8)] } }));
+    expect(data.minScore).toBe(0.7);
+    expect(data.belowMinScore).toBeUndefined();
+    for (const h of data.results) expect('belowMinScore' in h).toBe(false);
+    for (const s of data.sources) expect(s.hitsBelowMinScore).toBeUndefined();
+  });
+
+  it('a search that found nothing at the floor: its closest matches are marked, ranked last and named at the top level', async () => {
+    const hint = 'Best-effort results below your `min_score` (0.70) — top score 0.68.';
+    const { data } = await call('lex_research', { query: 'Datenschutz', jurisdictions: ['eu', 'de'], kinds: ['legislation'], limit: 3 }, (c) => {
+      if (isCoverageCall(c)) return { body: coverage([['DE', true]]) };
+      return codeOf(c) === 'de'
+        ? { body: { success: true, hint, results: [natLegis('DE', 0.68), natLegis('DE', 0.6999), natLegis('DE', 0.56)] } }
+        : { body: { success: true, results: [legis(15), legis(18)] } }; // 0.75, 0.72
+    });
+    expect(data.results.map((h: any) => [h.jurisdiction, h.score, h.belowMinScore])).toEqual([
+      ['EU', 0.75, undefined], ['EU', 0.72, undefined], ['DE', 0.7, true], ['DE', 0.68, true], ['DE', 0.56, true],
+    ]);
+    expect(data.sources[1]).toMatchObject({ jurisdiction: 'DE', status: 'ok', hits: 3, hitsBelowMinScore: 3, hint });
+    expect(data.sources[0].hitsBelowMinScore).toBeUndefined();
+    expect(data.minScore).toBe(0.7);
+    expect(data.belowMinScore).toMatchObject({ results: 3, searches: ['DE legislation'] });
+    expect(data.belowMinScore.note).toMatch(/^3 of 5 results are closest matches below minScore 0\.7 .*listed after every hit that reached it\. Do not treat them as sources/);
+    expect(data.incomplete).toBeUndefined(); // every search ran
+  });
+
+  it('nothing reached the floor anywhere: every result is marked and the note says nothing relevant was found', async () => {
+    const { data } = await call('lex_research', { query: 'qwzx blorft vreeb snargle' }, (c) => (kindOf(c) === 'legislation'
+      ? { body: { success: true, hint: 'Best-effort results', results: [legis(1, { score: 0.45 }), legis(2, { score: 0.53 })] } }
+      : { body: { success: true, hint: 'Best-effort results', results: [euCase(0.5)] } }));
+    expect(data.results.map((h: any) => [h.kind, h.score])).toEqual([['legislation', 0.53], ['case_law', 0.5], ['legislation', 0.45]]);
+    for (const h of data.results) expect(h.belowMinScore).toBe(true);
+    expect(data.belowMinScore).toMatchObject({ results: 3, searches: ['EU legislation', 'EU case_law'] });
+    expect(data.belowMinScore.note).toMatch(/^No search found a hit with a score of at least minScore 0\.7\. Every result is a closest match below it/);
+  });
+
+  it('the floor follows min_score; min_score 0 marks nothing', async () => {
+    const reply = (c: Call) => (kindOf(c) === 'legislation'
+      ? { body: { success: true, results: [legis(1, { score: 0.55 }), legis(2, { score: 0.4 })] } }
+      : { body: { success: true, results: [euCase(0.45)] } });
+    const half = await call('lex_research', { query: 'right to erasure', min_score: 0.5 }, reply);
+    expect(half.data.minScore).toBe(0.5);
+    expect(half.data.results.map((h: any) => [h.score, h.belowMinScore])).toEqual([[0.55, undefined], [0.45, true], [0.4, true]]);
+    expect(half.data.belowMinScore).toMatchObject({ results: 2, searches: ['EU legislation', 'EU case_law'] });
+    const zero = await call('lex_research', { query: 'right to erasure', min_score: 0 }, reply);
+    expect(zero.data.minScore).toBe(0);
+    expect(zero.data.belowMinScore).toBeUndefined();
+    for (const h of zero.data.results) expect('belowMinScore' in h).toBe(false);
+  });
+
+  it('scores are in descending order within each group even when a search returns them unsorted', async () => {
+    const { data } = await call('lex_research', { query: 'right to erasure' }, (c) => (kindOf(c) === 'legislation'
+      ? { body: { success: true, results: [legis(1, { score: 0.62 }), legis(2, { score: 0.69 }), legis(3, { score: 0.64 })] } }
+      : { body: { success: true, hyde: true, results: [euCase(0.74), euCase(0.91), euCase(0.8)] } }));
+    expect(data.results.map((h: any) => [h.score, h.belowMinScore === true])).toEqual([
+      [0.91, false], [0.8, false], [0.74, false], [0.69, true], [0.64, true], [0.62, true],
+    ]);
+  });
+
+  it('the size budget leaves out below-floor hits before any hit that reached the floor', async () => {
+    const big = (n: number, score: number) => legis(n, { score, text: 'T'.repeat(450), snippet: 'S'.repeat(450), law_title: 'L'.repeat(400) });
+    const { data } = await call('lex_research', { query: 'right to erasure', jurisdictions: ['eu', 'at', 'de', 'nl', 'es', 'cz', 'si', 'pl'], limit: 20 }, (c) => {
+      if (isCoverageCall(c)) return { body: coverage(['AT', 'DE', 'NL', 'ES', 'CZ', 'SI', 'PL'].map((x) => [x, true] as [string, boolean])) };
+      const eu = codeOf(c) === 'eu';
+      return { body: { success: true, results: Array.from({ length: 20 }, (_, i) => big(i, eu ? 0.9 - i / 1000 : 0.6 - i / 1000)) } };
+    });
+    expect(data.omitted).toBeDefined();
+    expect(data.results.slice(0, 40).every((h: any) => h.jurisdiction === 'EU' && !h.belowMinScore)).toBe(true);
+    expect(data.results.slice(40).every((h: any) => h.belowMinScore === true)).toBe(true);
+    expect(data.belowMinScore.results).toBe(data.results.length - 40);
+  });
+
   it('an API without the in-force fields: every EU legislation hit is unknown', async () => {
     const { data } = await call('lex_research', { query: 'right to erasure', kinds: ['legislation'] }, () => ({ body: { success: true, results: [legis(1), legis(2)] } }));
     expect(data.results.map((h: any) => h.inForce)).toEqual(['unknown', 'unknown']);

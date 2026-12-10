@@ -1039,6 +1039,8 @@ const RESEARCH_CONCURRENCY = 3;
 /** Character budget of the merged hit list. */
 export const RESEARCH_RESULT_BUDGET = 60_000;
 const HIT_TEXT_CHARS = 500;
+/** The API's similarity floor when a search sends no min_score. */
+export const RESEARCH_DEFAULT_MIN_SCORE = 0.7;
 
 const NATIONAL_STOPS = new Set<FailureReason>(['national_allowance_exhausted', 'terms_not_accepted', 'plan']);
 
@@ -1048,6 +1050,7 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
   const codes = [...new Set((a.jurisdictions?.length ? a.jurisdictions : ['eu']).map((c) => c.toLowerCase()))];
   const kinds: ResearchKind[] = a.kinds?.length ? [...new Set(a.kinds)] : ['legislation', 'case_law'];
   const limit = a.limit ?? 5;
+  const minScore = a.min_score ?? RESEARCH_DEFAULT_MIN_SCORE;
   const calls = new Calls(client);
   const out: Obj = { query: a.query };
 
@@ -1114,15 +1117,20 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
     const b = r.res.body;
     const all = Array.isArray(b.results) ? b.results : [];
     const rows = all.filter(isObj);
+    // When no hit reaches the floor, the API returns its closest matches
+    // anyway (with a hint); each of them is marked, never passed as a match.
+    const shaped = rows.map((row) => mergedHit(s, row, b.attribution, minScore));
+    const below = shaped.filter((h) => h.belowMinScore === true).length;
     Object.assign(s.report, compact({
       status: 'ok',
       hits: rows.length,
+      hitsBelowMinScore: below || undefined,
       unreadableRows: all.length - rows.length || undefined,
       hint: b.hint,
       partial: b.partial,
       partialReason: b.partialReason,
     }));
-    for (const row of rows) hits.push(mergedHit(s, row, b.attribution));
+    hits.push(...shaped);
   };
 
   let next = 0;
@@ -1130,8 +1138,9 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
     while (next < searches.length) await runOne(searches[next++]);
   }));
 
-  // One list, best score first. The sort is stable: equal scores keep the order searched.
-  hits.sort((x, y) => Number(y.score ?? 0) - Number(x.score ?? 0));
+  // One list: every hit that reached the floor before any that did not, each
+  // group best score first. The sort is stable: equal scores keep the order searched.
+  hits.sort((x, y) => Number(x.belowMinScore === true) - Number(y.belowMinScore === true) || scoreOf(y) - scoreOf(x));
   const results: Obj[] = [];
   let used = 0;
   for (const h of hits) {
@@ -1149,6 +1158,18 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
     out.omitted = `${hits.length - results.length} lower-scored hits left out to keep the result under ${RESEARCH_RESULT_BUDGET} characters; a smaller limit or fewer jurisdictions returns all of them.`;
   }
   out.sources = searches.map((s) => s.report);
+  out.minScore = minScore;
+  const belowShown = results.filter((h) => h.belowMinScore === true).length;
+  if (belowShown) {
+    const weak = searches.filter((s) => Number(s.report.hitsBelowMinScore) > 0).map((s) => `${String(s.report.jurisdiction)} ${s.kind}`);
+    out.belowMinScore = {
+      results: belowShown,
+      searches: weak,
+      note: belowShown === results.length
+        ? `No search found a hit with a score of at least minScore ${minScore}. Every result is a closest match below it (belowMinScore: true), not a match: do not treat them as sources for an answer. Say that nothing relevant was found, or rephrase the query as a fuller sentence and search again.`
+        : `${belowShown} of ${results.length} results are closest matches below minScore ${minScore} (belowMinScore: true), returned because their search found nothing at or above it; they are listed after every hit that reached it. Do not treat them as sources for an answer.`,
+    };
+  }
   if (ran < searches.length) out.incomplete = true;
   if (calls.stopped) out.stopped = { reason: calls.stopped.reason, detail: describeError(calls.stopped.cause) };
   else if (nationalStopped) out.stopped = { reason: nationalStopped.reason, scope: 'national searches', detail: describeError(nationalStopped.cause) };
@@ -1161,7 +1182,11 @@ export async function research(a: ResearchArgs, client: LexAPIClient): Promise<O
   return { ...out, ...calls.footer() };
 }
 
-function mergedHit(s: Search, row: unknown, responseAttribution: unknown): Obj {
+function scoreOf(h: Obj): number {
+  return typeof h.score === 'number' && Number.isFinite(h.score) ? h.score : 0;
+}
+
+function mergedHit(s: Search, row: Obj, responseAttribution: unknown, minScore: number): Obj {
   const eu = s.code === 'eu';
   const shaped: Obj = s.kind === 'legislation'
     ? (eu ? shapeLegislationHit(row) : shapeNationalLegislationHit(row))
@@ -1187,6 +1212,8 @@ function mergedHit(s: Search, row: unknown, responseAttribution: unknown): Obj {
     // Sent only on a national decision, and only as false: its recorded end of validity has passed.
     hit.inForce = inForce;
   }
+  // Compared on the score as sent, before rounding.
+  if (typeof row.score === 'number' && Number.isFinite(row.score) && row.score < minScore) hit.belowMinScore = true;
   // The source and its licence stay with every national hit.
   if (!eu && !hit.attribution && typeof responseAttribution === 'string' && responseAttribution) hit.attribution = responseAttribution;
   return hit;
