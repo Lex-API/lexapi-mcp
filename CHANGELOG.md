@@ -2,12 +2,13 @@
 
 All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.org); while the package is 0.x, a minor bump can change behaviour.
 
-## Unreleased
+## 0.6.2 — 2026-12-11
 
 ### Fixed
 - `lex_research`: when a search finds no hit with a score of at least `min_score`, the API returns its closest matches instead. These were merged into `results` like real matches. Each is now marked `belowMinScore: true` and listed after every hit that reached the floor; the search's entry in `sources` carries `hitsBelowMinScore`, and the result carries `minScore` and, when any result is below it, `belowMinScore` (count, the searches concerned and a note on how to treat them). The tool description says they are not matches.
 - `lex_research`: hits are ranked by score within each group (at or above the floor, then below it), whatever order a search returned them in.
 - `lex_research`: `min_score` is described with its default, 0.7.
+- `lex_research`: a hit without a score is marked `belowMinScore`; a marked score is shown rounded down, so it never reads as reaching the floor; equal scores keep the order the searches were made in; when some searches did not run, the note no longer says that nothing relevant exists.
 
 ## 0.6.1 — 2026-11-22
 
