@@ -141,6 +141,35 @@ describe('wording', () => {
     expect((await call('lex_get_document', { celexNumber: BASE, wording: 'current', articleId: 'art_101' }, doc(notEstablished))).data.asOfCaveat.meaning).toMatch(/An act amending this act may have applied/);
   });
 
+  it('the sentence about the article stands before the note on the text returned, and does not replace it', async () => {
+    const recitals = Array.from({ length: 40 }, (_, i) => ({ id: `rct_${i + 1}`, number: String(i + 1), content: 'x'.repeat(300) }));
+    const sentences: [Record<string, unknown>, Record<string, unknown>, string][] = [
+      [{ include: ['recitals'] }, {}, 'The article is not returned: include lacks "articles".'],
+      [{ include: ['recitals', 'articles'] }, {}, 'No article matched articleId "999".'],
+      [{ include: ['recitals', 'articles'], wording: 'current' }, { ...resolved, asOfResolved: false, asOfReason: 'article_not_in_version' }, 'No article is returned for articleId "999": see asOfCaveat.'],
+    ];
+    for (const [sel, extra, sentence] of sentences) {
+      const document = { ...fakeDocument(), ...extra, content: { recitals } };
+      const args = { ...sel, articleId: '999', maxChars: 4000 };
+      const url = `https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:${BASE}`;
+      const notes = [
+        (await call('lex_get_document', { celexNumber: BASE, ...args }, doc(document))).data.note,
+        (await call('lex_get_document_by_url', { url, ...args }, doc(document))).data.note,
+        (await call('lex_get_documents_batch', { celexNumbers: [BASE], ...args }, { success: true, documents: [document], errors: [] })).data.documents[0].note,
+      ];
+      for (const note of notes) {
+        expect(note.startsWith(sentence), note).toBe(true);
+        expect(note).toMatch(/ Truncated at maxChars=4000: \d+ more items omitted .* offset=\d+\.$/);
+      }
+      expect((await call('lex_get_document', { celexNumber: BASE, ...args, offset: 50 }, doc(document))).data.note).toMatch(/ offset 50 is past the end \(40 items\)\.$/);
+    }
+    // What the outline or an offset says about a missing article is not true of the document.
+    const none = { ...fakeDocument(), content: { articles: [] } };
+    for (const more of [{ view: 'outline' }, { offset: 5 }]) {
+      expect((await call('lex_get_document', { celexNumber: BASE, articleId: '999', ...more }, doc(none))).data.note).toMatch(/^No article matched articleId "999"\. The outline [^.]* is returned without articleId\.$/);
+    }
+  });
+
   it.each([
     ['part_not_resolvable', '5(3)', /whole article/, /^No article is returned for articleId "5\(3\)": see asOfCaveat\.$/],
     ['provision_ambiguous', '5', /More than one part/, /^No article is returned for articleId "5": see asOfCaveat\.$/],

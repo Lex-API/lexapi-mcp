@@ -351,16 +351,16 @@ function noteArticleMiss(a: DocArgs, shaped: Record<string, unknown>): Record<st
   if (!a.articleId || shaped.content === null) return shaped;
   const c = isObj(shaped.content) ? shaped.content : {};
   if (Array.isArray(c.articles) && c.articles.length) return shaped;
-  if (a.include?.length && !a.include.includes('articles')) return { ...shaped, note: 'The article is not returned: include lacks "articles".' };
+  // A note on the other parts returned (truncated, offset) stays; what an outline says is not about them.
+  const old = typeof shaped.note === 'string' && a.view !== 'outline' && (Object.keys(c).length || /past the end/.test(shaped.note)) ? ` ${shaped.note}` : '';
+  const say = (note: string) => ({ ...shaped, note: note + old });
+  if (a.include?.length && !a.include.includes('articles')) return say('The article is not returned: include lacks "articles".');
   // Not established with `wording: "current"`: asOfCaveat names the cause.
   if (shaped.asOfResolved === false) {
     const ids = shaped.asOfReason === 'article_not_in_version' ? ' With the same wording and without articleId, view "outline" lists the article ids of this version.' : '';
-    return { ...shaped, note: `No article is returned for articleId "${a.articleId}": see asOfCaveat.${ids}` };
+    return say(`No article is returned for articleId "${a.articleId}": see asOfCaveat.${ids}`);
   }
-  return {
-    ...shaped,
-    note: `No article matched articleId "${a.articleId}". The outline (article ids, or paragraphs for documents without articles) is returned without articleId.`,
-  };
+  return say(`No article matched articleId "${a.articleId}". The outline (article ids, or paragraphs for documents without articles) is returned without articleId.`);
 }
 
 // Documents `wording` applies to: acts, treaties, agreements and consolidated texts, not corrigenda.

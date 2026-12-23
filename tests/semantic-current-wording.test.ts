@@ -252,6 +252,10 @@ describe('numbers with slashes and without leading zeros', () => {
         expect(data, identifier).not.toHaveProperty('celex');
       }
     }
+    // A link with an ELI and a number: the API says that it read the number.
+    const both = await ask('https://eur-lex.europa.eu/eli/treaty/tfeu_2016/oj?uri=CELEX:12012E/TXT', '12012E');
+    expect(both.paths).toEqual(['/resolve']);
+    expect(both.data).toMatchObject({ exists: 'unknown', notChecked: [{ reason: 'different_document' }] });
     // The number as given, or without its tags.
     for (const [identifier, celex] of [['32016R679', '32016R679'], ['32013R0952R(4)', '32013R0952R(4)'], ['celex:62018cj0311_sum', '62018CJ0311'], ['62018CJ0311_RES_SUM', '62018CJ0311'], ['32016R679_SUM', '32016R679'],
       [link('32019D0003(01)R(01)'), '32019D0003(01)R(01)'], [link('32019D0003%2801%29&from=EN'), '32019D0003(01)'], [link('62018CJ0311_SUM'), '62018CJ0311_SUM'], [link('62018CJ0311_SUM'), '62018CJ0311'], [link('32016R0679:EN:NOT'), '32016R0679'],
