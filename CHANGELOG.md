@@ -2,7 +2,7 @@
 
 All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.org); while the package is 0.x, a minor bump can change behaviour.
 
-## Unreleased
+## 0.7.0 — 2026-12-23
 
 ### Added
 - `wording` on `lex_get_document`, `lex_get_documents_batch` and `lex_get_document_by_url` (LexAPI API 3.5.0 or later): `"current"` returns an act in its version for today and says which one it is (`celexRequested`, `asOfVersion`). Use the text only when `asOfResolved` is `true`; otherwise `asOfReason` and `asOfCaveat` say why no current text is established. `inForce` says whether the act is in force today (`null`: not known). For a repealed act whose newest version is only a repeal notice, the version before it is returned, and `repealNotice` names the notice; such an act can still be in force in part (`inForce: true`). Corrigenda that no consolidated version includes are not looked up. Without `wording` nothing changes. Where it was not applied (an older API, or a document it is not offered for), the result carries `wordingNote`.
