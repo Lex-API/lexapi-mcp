@@ -99,18 +99,21 @@ describe('input validation', () => {
     expect(ok('lex_get_document', { celexNumber: 'GDPR!' })).toBe(false);
   });
 
-  it('says what a search without asOf returns', () => {
+  it('says what a search returns by default, and how to get the version for today', () => {
     const tool = byName.lex_semantic_legislation;
     const schema = z.toJSONSchema(z.object(tool.inputSchema)) as { properties: Record<string, { description?: string }> };
     const asOf = schema.properties.asOf.description ?? '';
-    const sentence = 'For today\'s version, pass today\'s date (UTC) as asOf and use only hits with asOfResolved: true. Without asOf, acts no longer in force are marked inForce: false where their status is known; since-amended or repealed provisions are not marked.';
-    expect(tool.description).toContain(sentence);
-    expect(SERVER_INSTRUCTIONS).toContain(sentence);
+    for (const text of [tool.description, SERVER_INSTRUCTIONS]) {
+      expect(text).toMatch(/For today's version, pass wording "current"/);
+      expect(text).toMatch(/hits carry the indexed text/);
+      expect(text).toMatch(/consolidationStatus says whether a newer consolidated version [a-z ]*exists \("unknown" or absent: not established\)/);
+      expect(text).not.toMatch(/today's date/);
+    }
     expect(asOf).toMatch(/Omitted: the indexed texts/);
-    // asOf = today is not "current law": consolidated texts are not authentic and some hits stay unresolved.
+    // The version for today is not "current law": consolidated texts are not authentic and some hits stay unresolved.
     const readme = readFileSync(join(root, 'README.md'), 'utf8');
     const release = readFileSync(join(root, 'CHANGELOG.md'), 'utf8').split(/^## /m).find((s) => s.startsWith('0.6.0 ')) ?? '';
-    expect(readme).toMatch(/since-amended or repealed provisions are not marked/);
+    expect(readme).toMatch(/for today's version pass `wording: "current"` and use only hits with `asOfResolved: true`/);
     expect(release).toMatch(/acts no longer in force are marked inForce: false where their status is known; since-amended or repealed provisions are not marked/);
     for (const text of [tool.description, asOf, SERVER_INSTRUCTIONS, readme, release]) {
       expect(text).not.toMatch(/current law/i);

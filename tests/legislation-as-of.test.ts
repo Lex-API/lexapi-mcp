@@ -151,17 +151,17 @@ describe('lex_legislation_as_of: input', () => {
     for (const document of ['GDPR!', 'https://eur-lex.europa.eu/eli/reg/2016/679/oj', '', 5]) expect(ok({ ...base, document }), String(document)).toBe(false);
   });
 
-  it('a treaty CELEX written with a slash is accepted here, and only here', async () => {
+  it('a treaty CELEX written with a slash is accepted, here and wherever the CELEX of a document is; not by the tools that also take a national id', async () => {
     for (const document of ['12012M/TXT', '12012e/txt', 'CELEX:12016ME/TXT']) expect(ok({ ...base, document }), document).toBe(true);
     for (const document of ['eur-lex.europa.eu/eli/reg/2016/679/oj', 'eli/reg/2016/679/oj', '/32016R0679', '32016R0679/../x y', 'a/b', '12012M/']) expect(ok({ ...base, document }), document).toBe(false);
+    const TAKE_IT = new Set(['lex_act_history', 'lex_get_document', 'lex_get_metadata', 'lex_document_versions', 'lex_get_document_version', 'lex_extract_citations', 'lex_transposition']);
     const others = tools.filter((t) => t.name !== NAME);
     for (const t of others) {
       for (const key of ['celexNumber', 'from', 'to', 'id', 'identifier']) {
         if (!(key in t.inputSchema) || key === 'identifier' || t.name.includes('webhook') || t.name.includes('national')) continue;
-        expect(z.object({ [key]: t.inputSchema[key] }).safeParse({ [key]: '12012M/TXT' }).success, `${t.name}.${key}`).toBe(false);
+        expect(z.object({ [key]: t.inputSchema[key] }).safeParse({ [key]: '12012M/TXT' }).success, `${t.name}.${key}`).toBe(TAKE_IT.has(t.name));
       }
     }
-    expect(z.object(tools.find((t) => t.name === 'lex_get_document')!.inputSchema).safeParse({ celexNumber: '12012M/TXT' }).success).toBe(false);
     const { data, calls } = await call({ document: '12012m/txt', asOf: '2019-06-01' });
     expect(calls[0].body).toEqual({ document: '12012M/TXT', asOf: '2019-06-01' });
     expect(data).toMatchObject({ document: '12012M/TXT', asOfResolved: false, asOfReason: 'act_type_not_supported' });

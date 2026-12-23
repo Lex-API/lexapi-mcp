@@ -81,11 +81,11 @@ Five tools write (`lex_extract_citations`, which adds to LexAPI's shared citatio
 | `lex_check_citation` | Look a citation up: whether the document exists, its title and link, an article, and whether the act is in force today. | 0–6 (+ a second read, 1–5, when an article is not matched; at most 11) |
 | `lex_act_history` | The acts that amend, correct or repeal an EU act, with its in-force status today. | 2–6 (+ 1–5 per date read, up to 10 dates) |
 | `lex_research` | One query over EU legislation, EU case law and the national law of chosen live countries. | 5 per search: 10 by default, at most 80 |
-| `lex_semantic_legislation` | Find legislation articles by meaning; `asOf` gives each hit the version listed for a date. | 5 (+ up to 5 per version fetch with `asOf`) |
+| `lex_semantic_legislation` | Find legislation articles by meaning; `wording: "current"` gives each hit the version for today, `asOf` the version listed for a date. | 5 (+ up to 5 per version fetch with `wording` or `asOf`) |
 | `lex_semantic_case_law` | Find judgments, orders and AG opinions by meaning. | 5 (15 with `hyde`) |
 | `lex_search` | Structured EUR-Lex search: text, dates, type, author, procedure, collection. | 3 per page |
 | `lex_recent_documents` | What was published in the last N days. | 3 per 10 results (default 20 → 6); unfiltered usually 3 |
-| `lex_resolve` | URL / ELI / ECLI → CELEX. | 1 |
+| `lex_resolve` | URL / ELI / ECLI → CELEX, or `null` with the reason. | 1 |
 | `lex_get_document` | A document by CELEX: an outline for large acts, then an article or selected parts. | 1 corpus · 4 Cellar · 5 live |
 | `lex_get_documents_batch` | Up to 50 documents at once (plan-capped). | per document, as above |
 | `lex_get_metadata` | Metadata only. | 1 · 4 · 5 |
@@ -110,9 +110,11 @@ Five tools write (`lex_extract_citations`, which adds to LexAPI's shared citatio
 | `lex_list_webhooks` · `lex_get_webhook` | Your webhooks and their deliveries. | free |
 | `lex_create_webhook` · `lex_update_webhook` · `lex_delete_webhook` · `lex_test_webhook` | Webhooks for new documents and changes to watched acts (paid plans). | free |
 
-The first three tools are made of the calls the others make: a value the API did not return is reported as `unknown`, and a part that could not be fetched is named with the reason. Two values are computed by the tools from what the API returned: `onDate.status` (a date compared with the returned dates) and `celexYear` (the year in a CELEX number). The citation-graph tools accept national document ids and an `includeNational` option (BUSINESS+). Every national result carries `attribution` (the official source and its licence); LexAPI's Terms require it to be kept with republished content. Consolidated texts are labelled as not authentic; cite the act as published in the Official Journal.
+The first three tools are made of the calls the others make: a value the API did not return is reported as `unknown`, and a part that could not be fetched is named with the reason. `exists` is `false` only when no document has the number; a case number that is not found is `unknown`, because EUR-Lex gives a judgment in joined cases the number of the first case only. Two values are computed by the tools from what the API returned: `onDate.status` (a date compared with the returned dates) and `celexYear` (the year in a CELEX number). The citation-graph tools accept national document ids and an `includeNational` option (BUSINESS+). Every national result carries `attribution` (the official source and its licence); LexAPI's Terms require it to be kept with republished content. Consolidated texts are labelled as not authentic; cite the act as published in the Official Journal.
 
-On `lex_semantic_legislation`, for today's version pass today's date (UTC) as `asOf` and use only hits with `asOfResolved: true`. Without `asOf`, acts no longer in force are marked `inForce: false` where their status is known; since-amended or repealed provisions are not marked.
+On `lex_semantic_legislation`, for today's version pass `wording: "current"` and use only hits with `asOfResolved: true`; an unresolved hit has no text, and `asOfReason` says why. Then check `inForce`: a repealed act resolves too, to its last wording. Without `wording`, hits carry the indexed text: `consolidationStatus` says whether a newer consolidated version of the act exists (`unknown` or absent: not established), and `inForce: false` marks acts not in force today, where known.
+
+`lex_get_document` returns an act's own CELEX as first published; `consolidationStatus` says whether a newer consolidated version exists. `no_newer_version` does not mean that the act was never amended: an amendment may not be consolidated yet (`wording: "current"` checks that). With `wording: "current"` it returns the act in its version for today; use the text only when `asOfResolved` is `true`, and check `inForce`: a repealed act resolves to its last wording, and `repealNotice` names the notice when its newest version is only that. An act with a `repealNotice` can still be in force in part (`inForce: true`).
 
 `lex_legislation_as_of` with `{ "document": "32016R0679", "asOf": "2019-06-01", "provision": "art_17" }` returns the version listed for 1 June 2019 (`02016R0679-20160504`) and Article 17 in it.
 The version and text are established only when `asOfResolved` is `true`; otherwise `asOfReason` says why and no text is returned.

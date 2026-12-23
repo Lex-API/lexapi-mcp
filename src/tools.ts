@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ENDPOINT_NOT_AVAILABLE, isUnknownEndpoint, LexAPIError } from './errors.js';
 import { SCOPE_READ, SCOPE_WEBHOOKS, type ToolScope } from './oauth/scope.js';
 import { webhookUrlProblem } from './webhookUrl.js';
-import { actHistory, checkCitation, isNationalId, NATIONAL_ID_RE, research } from './workflows.js';
+import { actHistory, checkCitation, isNationalId, NATIONAL_ID_RE, research, routeMissing, SLASH_CELEX_RE } from './workflows.js';
 
 import type { Json, LexAPIClient, LexResponse } from './client.js';
 import {
@@ -87,15 +87,8 @@ const CELEX_RE = /^(?:CELEX:)?[0-9A-Za-z][0-9A-Za-z()._-]{4,}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const celex = (what = 'CELEX number') =>
-  z.string().trim().refine((v) => CELEX_RE.test(v), `${what} must look like 32016R0679, 62018CJ0311, 02016R0679-20180524 or 32013R0952R(04)`)
+  z.string().trim().refine((v) => CELEX_RE.test(v) || SLASH_CELEX_RE.test(normCelex(v)), `${what} must look like 32016R0679, 62018CJ0311, 02016R0679-20180524 or 32013R0952R(04)`)
     .describe(`${what}, e.g. 32016R0679.`);
-
-// lex_legislation_as_of only: the forms above, and the CELEX of a treaty or
-// agreement written with a slash (12012M/TXT), which the API answers as an
-// act type the lookup does not cover.
-const SLASH_CELEX_RE = /^(?:CELEX:)?[0-9CE][0-9]{4}[A-Z]{1,2}[0-9A-Z()_/-]{2,30}$/i;
-const actCelex = () =>
-  z.string().trim().refine((v) => CELEX_RE.test(v) || SLASH_CELEX_RE.test(v), 'CELEX number of the act must look like 32016R0679 or 02016R0679-20180524');
 
 // National-corpus ids (e.g. `AT-NOR-10001597`, `SI-JUD-UPRS-2025-I.U.727.2022.`):
 // a two-letter jurisdiction prefix, which is how the API recognises them on
@@ -242,6 +235,8 @@ const include = z.array(z.enum(CONTENT_PARTS)).min(1).optional().describe(
 );
 const oneArticle = (d = 'Return only this article: "17", "art_17", "Article 17", "6a".') =>
   z.string().trim().min(1).max(40).optional().describe(d);
+const wording = (d = '"exact" (default): the document of this CELEX. "current": the act in its version for today (acts only).') =>
+  z.enum(['exact', 'current']).optional().describe(d);
 const acceptLanguages = (d: string) => z.union([z.array(lang()).min(1), z.literal('any')]).optional().describe(d);
 
 /**
@@ -356,10 +351,29 @@ function noteArticleMiss(a: DocArgs, shaped: Record<string, unknown>): Record<st
   if (!a.articleId || shaped.content === null) return shaped;
   const c = isObj(shaped.content) ? shaped.content : {};
   if (Array.isArray(c.articles) && c.articles.length) return shaped;
+  // Not established with `wording: "current"`: asOfCaveat names the cause.
+  if (shaped.asOfResolved === false) return { ...shaped, note: `No article is returned for articleId "${a.articleId}": see asOfCaveat.` };
   return {
     ...shaped,
     note: `No article matched articleId "${a.articleId}". The outline (article ids, or paragraphs for documents without articles) is returned without articleId.`,
   };
+}
+
+// Documents `wording` applies to: acts, treaties, agreements and consolidated texts, not corrigenda.
+const HAS_WORDING = /^[0-4](?!.*R\(\d+\)$)/;
+
+/**
+ * An API before 3.5.0 ignores `wording`, and a later one does not offer it for
+ * every document; both return the document as sent. Never let that pass for the
+ * current wording. The cause is named only when the answer states the API version.
+ */
+function noteWordingIgnored(a: { wording?: string }, headers: LexResponse['headers'], shaped: Record<string, unknown>): Record<string, unknown> {
+  if (a.wording !== 'current' || shaped.asOfResolved !== undefined || !HAS_WORDING.test(String(shaped.celex ?? ''))) return shaped;
+  const version = /^(\d+)\.(\d+)\.\d+$/.exec(headers['x-lexapi-version'] ?? '');
+  const older = version && (Number(version[1]) < 3 || (Number(version[1]) === 3 && Number(version[2]) < 5));
+  const cause = !version ? 'the API is older than 3.5.0, or does not offer it for this document'
+    : older ? `this LexAPI deployment (API ${version[0]}) does not support it` : 'LexAPI does not offer it for this document';
+  return { ...shaped, wordingNote: `wording "current" was not applied: ${cause}. This is the document of the CELEX sent; its text may have been amended since.` };
 }
 
 /**
@@ -412,7 +426,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Check a citation against the source',
     description:
-      'Look a citation up: whether the document exists, its canonical id, title and link, whether a given article is in its text, and whether the act is in force today. Takes a CELEX, EUR-Lex URL, ELI or ECLI, or a national document id. exists, inForce and article.found are "unknown" when the check could not be made, which does not mean that the document or article does not exist; notChecked lists what could not be checked and why. article.found: true shows that the article unit is in the text compared, not that the citation supports a claim. inForce does not cover amendments and is not recorded for many acts. The article is looked up in the identified text (the act as published, unless a consolidated CELEX is given). For an EU act (CELEX sector 3), latestConsolidated is "not_reported" unless the API has it, which does not mean none exists. A national result carries attribution, which must be kept with republished content (Terms). Cost: 1 credit to resolve a URL, ELI or ECLI (a CELEX is not resolved), plus one read: 1 credit from the corpus, 4 via the Publications Office, 5 live; an article that is not matched can cost a second read. A national id: 1 credit. At most 11 credits.',
+      'Look a citation up: whether the document exists, its canonical id, title and link, whether a given article is in its text, and whether the act is in force today. Takes a CELEX, EUR-Lex URL, ELI or ECLI, or a national document id. exists, inForce and article.found are "unknown" when the check could not be made, which does not mean that the document or article does not exist; notChecked lists what could not be checked and why. A case number that is not found is "unknown" too: joined cases have the number of the first; the note says how to search for it. article.found: true shows that the article unit is in the text compared, not that the citation supports a claim. inForce does not cover amendments and is not recorded for many acts. The article is looked up in the identified text (the act as published, unless a consolidated CELEX is given). For an EU act (CELEX sector 3), consolidationStatus says whether a newer consolidated version exists; "not_reported" means that the API did not say, not that none exists. A national result carries attribution, which must be kept with republished content (Terms). Cost: 1 credit to resolve a URL, ELI or ECLI (a CELEX only with a tag such as _SUM, or cut short), plus one read: 1 credit from the corpus, 4 via the Publications Office, 5 live; an article that is not matched can cost a second read. A national id: 1 credit. At most 11 credits.',
     inputSchema: {
       identifier: z.string().trim().min(3).max(2000).describe('CELEX, EUR-Lex URL, ELI URI or ECLI, or a national document id such as "AT-NOR-12345".'),
       article: oneArticle('Also look this article up among the text\'s article units: "17", "Art. 17", "Article 17(1)" (a paragraph or point is not checked); for a national id, the unit number as the source writes it, e.g. "§ 17".'),
@@ -429,7 +443,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Changes to an EU act',
     description:
-      'The acts that amend, correct (corrigenda) or repeal an EU act, from LexAPI\'s citation graph, with the act\'s title, dates, in-force status today and end of validity. Limits of the data: a relation carries no date, so each entry has the year of its CELEX number (corrigenda have none) and a document date only where dates read it, and since filters on those; a partial repeal is recorded as an amendment; relations are as current as their last refresh (completeness); consolidated versions are shown only when the API reports them ("not_reported" otherwise), never as a full list. An empty list is not proof that nothing changed. Cost: 1 credit per page of relations, plus the act\'s metadata (1 credit from the corpus, 4 via the Publications Office, 5 live), plus the same for each date read (dates, default 0, at most 10): 2–6 credits without dates, at most 56.',
+      'The acts that amend, correct (corrigenda) or repeal an EU act, from LexAPI\'s citation graph, with the act\'s title, dates, in-force status today and end of validity. Limits of the data: a relation carries no date, so each entry has the year of its CELEX number (corrigenda have none) and a document date only where dates read it, and since filters on those; a partial repeal is recorded as an amendment; relations are as current as their last refresh (completeness); consolidationStatus says whether a newer consolidated version exists ("not_reported": the API did not say); the versions shown are never a full list. An empty list is not proof that nothing changed. Cost: 1 credit per page of relations, plus the act\'s metadata (1 credit from the corpus, 4 via the Publications Office, 5 live), plus the same for each date read (dates, default 0, at most 10): 2–6 credits without dates, at most 56.',
     inputSchema: {
       celexNumber: celex('CELEX number of the act').describe('CELEX number of the act, e.g. 32016R0679; a consolidated CELEX is read as its base act.'),
       since: isoDate('Keep changes from this date on (YYYY-MM-DD): by CELEX year, and by document date where one was read.').optional(),
@@ -447,7 +461,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Search EU and national law in one call',
     description:
-      'One query run as semantic searches over EU legislation, EU case law and the legislation and case law of chosen live countries, returned as one list. Each hit names its jurisdiction and kind and keeps its identifiers; a national hit keeps its attribution, which must be kept with republished content (Terms). Legislation hits carry inForce ("unknown" when no status is reported); an EU case-law hit has none, and a national decision carries inForce: false once its recorded end of validity has passed. sources lists every search as ok, failed or not_run with the reason (country not live, plan, national allowance, rate limit, credits): a search that did not run is not shown as empty, and none starts once credits or the rate limit run out. Scores come from separate indexes, so the order across sources is approximate. A search with no hit at or above min_score returns its closest matches instead, marked belowMinScore: true and listed after every hit that reached it: they are not matches, so do not use them as sources. Cost: 5 credits per search; searches = jurisdictions × kinds: 2 by default, at most 16 (80 credits). Each national search also counts against the national-law allowance. For filters, asOf, hyde or paging use the single-index search tools.',
+      'One query run as semantic searches over EU legislation, EU case law and the legislation and case law of chosen live countries, returned as one list. Each hit names its jurisdiction and kind and keeps its identifiers; a national hit keeps its attribution, which must be kept with republished content (Terms). Legislation hits carry inForce ("unknown" when no status is reported) and, on EU acts, consolidationStatus where reported; an EU case-law hit has none, and a national decision carries inForce: false once its recorded end of validity has passed. sources lists every search as ok, failed or not_run with the reason (country not live, plan, national allowance, rate limit, credits): a search that did not run is not shown as empty, and none starts once credits or the rate limit run out. Scores come from separate indexes, so the order across sources is approximate. A search with no hit at or above min_score returns its closest matches instead, marked belowMinScore: true and listed after every hit that reached it: they are not matches, so do not use them as sources. Cost: 5 credits per search; searches = jurisdictions × kinds: 2 by default, at most 16 (80 credits). Each national search also counts against the national-law allowance. For filters, wording, asOf, hyde or paging use the single-index search tools.',
     inputSchema: {
       query: z.string().trim().min(3).max(1000).describe('Natural-language description of the provision or legal issue.'),
       jurisdictions: codeList('Where to search: "eu" and/or national codes, e.g. ["eu","at","de"] (default ["eu"]; at most 8, "eu" included; each adds up to 10 credits).', 8).optional(),
@@ -517,14 +531,20 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Resolve a legal identifier to CELEX',
     description:
-      'Turn a EUR-Lex URL, an ELI URI, an ECLI (e.g. ECLI:EU:C:2020:559) or a bare CELEX into the canonical CELEX number plus EUR-Lex links. ECLIs resolve only for case law in the LexAPI corpus (404 otherwise). resolvedVia: celex, url, ecli-corpus, eli-corpus, eli-cellar (Publications Office register) or eli (derived from the ELI pattern, unverified). verified: false is normal for CELEX and URL inputs, which are not looked up. Cost: 1 credit.',
+      'Turn a EUR-Lex URL, an ELI URI, an ECLI (e.g. ECLI:EU:C:2020:559) or a bare CELEX into the canonical CELEX number plus EUR-Lex links. celex: null with a reason means that none was established. ECLIs resolve only for case law in the LexAPI corpus. resolvedVia: celex, url, ecli-corpus, eli-corpus, eli-cellar (Publications Office register) or eli (derived from the ELI pattern, unverified). verified: false is normal for a CELEX in its usual form, bare or in a URL, which is not looked up. Cost: 1 credit.',
     inputSchema: {
       identifier: z.string().trim().min(3).max(2000).describe('CELEX, EUR-Lex URL, ELI URI or ECLI.'),
     },
     annotations: READ,
     handler: async (a, client) => {
-      const res = await client.resolve({ identifier: a.identifier });
-      return withNotice(res, stripEnvelope(res.body));
+      try {
+        const res = await client.resolve({ identifier: a.identifier });
+        return withNotice(res, stripEnvelope(res.body));
+      } catch (err) {
+        // The API's own NOT_FOUND is an answer: no CELEX, and its message says why.
+        if (!(err instanceof LexAPIError) || err.status !== 404 || routeMissing(err)) throw err;
+        return { identifier: a.identifier, celex: null, reason: err.message };
+      }
     },
   },
 
@@ -534,11 +554,12 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Fetch an EU document by CELEX',
     description:
-      'A parsed EU document by CELEX: metadata plus body (articles, recitals, judgment paragraphs, annexes). Large documents return an outline first; articleId returns one article and include returns selected parts. content: null means no published text — textAvailability says why and may point to the latest consolidated version. Consolidated CELEXes (0…-YYYYMMDD) are labelled as not the authentic text, with the base act. Cost: 1 credit from the corpus, 4 via the Publications Office, 5 live (every call is charged).',
+      'A parsed EU document by CELEX: metadata plus body (articles, recitals, judgment paragraphs, annexes). Large documents return an outline first; articleId returns one article, include selected parts. content: null means no text: textAvailability says why and may point to the latest consolidated version. Consolidated CELEXes (0…-YYYYMMDD) are labelled not authentic, with the base act. An act\'s own CELEX is read as first published; wording "current" reads its version for today (a repealed act: its last wording, inForce: false), established only if asOfResolved is true. consolidationStatus: whether a newer consolidated version exists; no_newer_version does not mean never amended: an amendment may await consolidation (wording "current" checks that). Cost: 1 credit from the corpus, 4 via the Publications Office, 5 live (every call is charged).',
     inputSchema: {
       celexNumber: celex(),
       language: lang('Language of the whole document (default en). Falls back to English, labelled languageFallback, when EUR-Lex lacks it.').optional(),
       acceptLanguages: acceptLanguages('Fallback languages to serve when the requested one has no text (e.g. ["fr"] for General Court decisions), or "any".'),
+      wording: wording(),
       articleId: oneArticle(),
       include,
       view,
@@ -552,12 +573,13 @@ export const tools: ToolDef[] = [
         celexNumber: normCelex(a.celexNumber),
         language: a.language,
         acceptLanguages: a.acceptLanguages,
+        wording: a.wording,
         articleId: a.articleId,
         include: apiInclude(a),
         bypassCorpus: a.bypassCorpus,
       });
       const res = await client.getDocument(body);
-      return withNotice(res, noteArticleMiss(a, shapeDocument(res.body.document, res.headers, contentOpts(a))));
+      return withNotice(res, noteWordingIgnored(a, res.headers, noteArticleMiss(a, shapeDocument(res.body.document, res.headers, contentOpts(a)))));
     },
   },
 
@@ -571,6 +593,7 @@ export const tools: ToolDef[] = [
       celexNumbers: z.array(celex()).min(1).max(50).describe('CELEX numbers.'),
       language: lang().optional(),
       acceptLanguages: acceptLanguages('As in lex_get_document.'),
+      wording: wording('As in lex_get_document.'),
       articleId: oneArticle('Return only this article of each document.'),
       include,
       view: z.enum(['auto', 'outline', 'full']).optional().describe('Per document. Default: outline, except when articleId or include is given (then those parts are returned).'),
@@ -582,6 +605,7 @@ export const tools: ToolDef[] = [
         celexNumbers: (a.celexNumbers as string[]).map(normCelex),
         language: a.language,
         acceptLanguages: a.acceptLanguages,
+        wording: a.wording,
         articleId: a.articleId,
         include: apiInclude(a),
       }));
@@ -597,7 +621,7 @@ export const tools: ToolDef[] = [
         failed: b.failed,
         textUnavailable: b.textUnavailable,
         trimmedReason: b.trimmed ? b.trimmedReason : undefined,
-        documents: docs.map((d) => shapeDocument(d, {}, contentOpts({ ...a, view: batchView, offset: undefined }, per))),
+        documents: docs.map((d) => noteWordingIgnored(a, res.headers, shapeDocument(d, {}, contentOpts({ ...a, view: batchView, offset: undefined }, per)))),
         errors: b.errors,
       }));
     },
@@ -629,6 +653,7 @@ export const tools: ToolDef[] = [
       'Same as lex_get_document, for a eur-lex.europa.eu URL the user pasted (the CELEX is extracted from CELEX:… or uri=…). Returns the English text. ELI and ECLI links are resolved by lex_resolve. Cost: 1 / 4 / 5 credits by source.',
     inputSchema: {
       url: z.string().trim().url().describe('A eur-lex.europa.eu URL containing CELEX:<id> or uri=CELEX:<id>.'),
+      wording: wording('As in lex_get_document.'),
       articleId: oneArticle('As in lex_get_document.'),
       include,
       view,
@@ -640,14 +665,15 @@ export const tools: ToolDef[] = [
     handler: async (a, client) => {
       const res = await client.getDocumentByUrl(compact({
         url: a.url,
+        wording: a.wording,
         articleId: a.articleId,
         include: apiInclude(a),
         bypassCorpus: a.bypassCorpus,
       }));
-      return withNotice(res, noteArticleMiss(a, {
+      return withNotice(res, noteWordingIgnored(a, res.headers, noteArticleMiss(a, {
         extractedCelex: res.body.extractedCelex,
         ...shapeDocument(res.body.document, res.headers, contentOpts(a)),
-      }));
+      })));
     },
   },
 
@@ -658,7 +684,7 @@ export const tools: ToolDef[] = [
     description:
       'For a known EU regulation, directive or decision and a date: the version the Publications Office lists for that date (the newest consolidated version dated on or before it, else the act as published in the Official Journal) and, with provision, the text of one article, annex or recitals in it. lex_semantic_legislation with asOf is the search by meaning. The version and text are established only when asOfResolved is true; otherwise asOfReason says why and no text is returned. It does not say whether an individual provision applied on the date; act.inForceToday is about today; a retroactive amendment counts from the date of the amending act. Consolidated versions have no legal force; the authentic act is baseCelex as published in the Official Journal. Cost: 1 credit when no text is fetched; when the provision\'s text is fetched, 4 via the Publications Office or 5 live, whatever the answer (1 if the fetch fails or finds no text).',
     inputSchema: {
-      document: actCelex().describe('CELEX number of the act, e.g. 32016R0679; a consolidated CELEX is read as its base act. lex_resolve turns a URL or ELI into one.'),
+      document: celex('CELEX number of the act').describe('CELEX number of the act, e.g. 32016R0679; a consolidated CELEX is read as its base act. lex_resolve turns a URL or ELI into one.'),
       asOf: isoDate('The date (YYYY-MM-DD, 1952-01-01 to today (UTC)).'),
       provision: z.string().trim().min(1).max(40).optional().describe('One whole article ("art_5", "5", "6a"), an annex by the numeral or letter in its heading ("anx_III"), or recitals ("rct_26", "rct_26-28"; at most 50). Paragraphs and points are not addressable. Omitted: the version only.'),
       language: lang('Language of the text (default en).').optional(),
@@ -769,10 +795,11 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Semantic search over EU legislation',
     description:
-      'Find EU legislation articles by meaning. Hits: law_id (CELEX), article_ref, law_title, score, snippet. An article_ref art_N is the articleId for lex_get_document; any other form (anx_N annex, rct_a-b recitals, par_N / j_N text windows) is not an article id, and lex_get_document include reads those parts. Consolidated hits (consolidated: true) are not the authentic text; baseCelex names the authentic act. asOf gives each hit the version listed for a date. For today\'s version, pass today\'s date (UTC) as asOf and use only hits with asOfResolved: true. Without asOf, acts no longer in force are marked inForce: false where their status is known; since-amended or repealed provisions are not marked. Cost: 5 credits; with asOf, plus up to 5 per version fetched live (at most 3 per request; failed fetches free).',
+      'Find EU legislation articles by meaning. Hits: law_id (CELEX), article_ref, law_title, score, snippet. An article_ref art_N is the articleId for lex_get_document; any other form (anx_N annex, rct_a-b recitals, par_N / j_N text windows) is not; lex_get_document include reads those parts. Consolidated hits (consolidated: true) are not authentic; baseCelex names the authentic act. asOf gives each hit the version listed for a date. For today\'s version, pass wording "current" and use only hits with asOfResolved: true; check inForce: a repealed act resolves too, to its last wording. Without either, hits carry the indexed text; consolidationStatus says whether a newer consolidated version of the act exists ("unknown" or absent: not established); no_newer_version: an amendment may await consolidation. inForce: false marks acts not in force today, where known. Cost: 5 credits; with wording "current" or asOf, plus up to 5 per version fetched live (at most 3 per request; failed fetches free).',
     inputSchema: {
-      query: z.string().trim().min(1).max(1000).describe('Natural-language description of the provision you are looking for.'),
+      query: z.string().trim().min(1).max(1000).describe('The provision to find, in natural language.'),
       asOf: isoDate('Date (YYYY-MM-DD, 1952-01-01 to today (UTC)). Resolved hits (asOfResolved: true, asOfVersion) carry the version listed for that date, which does not say whether a provision applied then. Unresolved hits keep the indexed text with an asOfReason, explained in asOfCaveat. Omitted: the indexed texts as they are (the act as published, or its latest consolidated version where indexed).').optional(),
+      wording: wording('"exact" (default): the indexed texts. "current": each hit in the version of its act for today; an unresolved hit has no text (asOfReason). Not with asOf.'),
       limit: z.number().int().min(1).max(50).default(10).describe('Max hits (plan cap: FREE 10, STARTER 20, higher 50). Merged consolidated/base duplicates can make a page shorter.'),
       min_score: z.number().min(0).max(1).optional().describe('Similarity floor. Default ≈0.7 server-side; a lower value (e.g. 0.5) returns more hits, 0 disables it.'),
       language: z.enum(SEMANTIC_LANGUAGES).optional().describe('Preferred language of the text (default en); acts without it come back in another language, labelled.'),
@@ -784,16 +811,18 @@ export const tools: ToolDef[] = [
     },
     annotations: { ...READ, idempotentHint: false },
     handler: async (a, client) => {
+      if (a.asOf !== undefined && a.wording === 'current') throw new Error('Pass wording "current" or asOf, not both: "current" is the version for today.');
       const res = await client.semanticLegislation(compact({
         query: a.query,
         asOf: a.asOf,
+        wording: a.wording,
         limit: a.limit,
         min_score: a.min_score,
         language: a.language,
         include: a.include,
         filters: a.filters,
       }));
-      return withNotice(res, budgetHitTexts(shapeLegislation(res), a.maxChars ?? 40_000));
+      return withNotice(res, budgetHitTexts(shapeLegislation(res, a.wording), a.maxChars ?? 40_000));
     },
   },
 

@@ -50,6 +50,7 @@ const KEPT_HEADERS = [
   'x-corpus-version',
   'x-export-total',
   'x-export-truncated',
+  'x-lexapi-version',
   // National-law monthly allowance for FREE/STARTER/PROFESSIONAL accounts;
   // absent for BUSINESS and higher (no separate limit).
   'x-national-limit',

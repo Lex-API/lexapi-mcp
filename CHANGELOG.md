@@ -2,6 +2,28 @@
 
 All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.org); while the package is 0.x, a minor bump can change behaviour.
 
+## Unreleased
+
+### Added
+- `wording` on `lex_get_document`, `lex_get_documents_batch` and `lex_get_document_by_url` (LexAPI API 3.5.0 or later): `"current"` returns an act in its version for today and says which one it is (`celexRequested`, `asOfVersion`). Use the text only when `asOfResolved` is `true`; otherwise `asOfReason` and `asOfCaveat` say why no current text is established. `inForce` says whether the act is in force today (`null`: not known). For a repealed act whose newest version is only a repeal notice, the version before it is returned, and `repealNotice` names the notice; such an act can still be in force in part (`inForce: true`). Corrigenda that no consolidated version includes are not looked up. Without `wording` nothing changes. Where it was not applied (an older API, or a document it is not offered for), the result carries `wordingNote`.
+- `consolidationStatus` (`newer_version_exists`, `no_newer_version`, `unknown`) and the id of the newer version, and `repealNotice`, on documents, metadata and the rows of `lex_search` and `lex_recent_documents`. `lex_check_citation` and `lex_act_history` pass it on; they no longer say `"not_reported"` when the API gives a status. When a newer version exists, `lex_check_citation` says so next to the article it quotes.
+- `lex_semantic_legislation` (LexAPI API 3.7.0 or later): hits carry `consolidationStatus`, the id of the newer version and `repealNotice`, as on documents; `lex_research` passes them on. `wording: "current"` returns each hit in the version of its act for today. A hit whose current text is not established has no text; `asOfReason` and `asOfCaveat` say why. Not together with `asOf`. An older API ignores the parameter; the result then carries `wordingNote`.
+- Tools that take a CELEX number of an EU document accept numbers with slashes, such as `12012E/TXT` or `C/2026/06429` (LexAPI API 3.6.0 or later). The tools on the citation graph (`lex_cited_by`, `lex_cites`, `lex_citation_network`, `lex_citation_path`, `lex_related`, `lex_counterparts`) do not.
+
+### Changed
+- `lex_resolve`: an identifier that resolves to no document returns `celex: null` with the `reason`, no longer an error.
+
+### Fixed
+- `lex_get_document`, `lex_get_documents_batch`, `lex_get_document_by_url`: a document without text has `content: null` also with `articleId` or `include`. It was left out, and a note said that no article matched.
+- `lex_check_citation`, `lex_act_history`: `exists` is `false` only when a number in a complete standard form (`32016R9999`) is not found. Any other number that is not found is `"unknown"`, with a note: cut short (`32016R679`, `C/2026/6429`, `21994A1223` without its `(01)`), in an old form (`61962J0026`), a decision since 2023 that can have four or five digits (`32024D9999`), or worked out from an ELI or a consolidated version.
+- `lex_check_citation`, `lex_act_history`: a case number that is not found (`62012CJ0594`) is `"unknown"`, no longer `false`: EUR-Lex gives a judgment in joined cases the number of the first case only. The note says how to look the case up.
+- `lex_check_citation`: when `lex_resolve` confirms a number and the read does not find it, `exists` is `"unknown"`, no longer `false`.
+- `lex_check_citation`: a CELEX that is cut short (`32016R679`, `62010CJ468`, `C/2026/6429`) is resolved first (1 credit), and the document it stands for (`32016R0679`) is checked (LexAPI API 3.6.0 or later). When it fits none or more than one, `exists` is `"unknown"` and the reason says why. `basis.celex` says that the number was completed.
+- `lex_check_citation`: when the API returns another number than the one given, without having looked it up, that document is not read: `exists` is `"unknown"`.
+- `lex_check_citation`: a CELEX with a tag (`62025TJ0204_EXT`) is resolved (1 credit) instead of read without its tag, so a document that exists only with the tag is found (LexAPI API 3.6.0 or later).
+- `lex_check_citation`, `lex_act_history`: when only the number without its tag was looked up and not found, `exists` is `"unknown"`, no longer `false`.
+- `lex_check_citation`: a link or number with slashes (`12012E/TXT`) is looked up; it was reported as unreadable or unrecognised.
+
 ## 0.6.2 — 2026-12-11
 
 ### Fixed
