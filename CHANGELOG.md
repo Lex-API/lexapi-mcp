@@ -22,7 +22,9 @@ All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.or
 - `lex_check_citation`: when the API returns another number than the one given, without having looked it up, that document is not read: `exists` is `"unknown"`.
 - `lex_check_citation`: a CELEX with a tag (`62025TJ0204_EXT`) is resolved (1 credit) instead of read without its tag, so a document that exists only with the tag is found (LexAPI API 3.6.0 or later).
 - `lex_check_citation`, `lex_act_history`: when only the number without its tag was looked up and not found, `exists` is `"unknown"`, no longer `false`.
-- `lex_check_citation`: a link or number with slashes (`12012E/TXT`) is looked up; it was reported as unreadable or unrecognised.
+- `lex_check_citation`: a link or number with slashes (`12012E/TXT`) is looked up; it was reported as unreadable or unrecognised. So is the ELI of a treaty (`eli/treaty/tfeu_2016/oj`).
+- `lex_check_citation`: when no CELEX number is found for an ELI, the note no longer says that the register has no such document: it can have one without a CELEX number.
+- `lex_get_documents_batch`: a document that does not have the article asked for says so, as in `lex_get_document`. With an `include` that leaves the articles out, both name that as the reason.
 
 ## 0.6.2 — 2026-12-11
 

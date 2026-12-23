@@ -551,7 +551,7 @@ const UNMAPPED_ARTICLE = 'This form could not be mapped to one article number (f
  */
 function guessType(identifier: string): string {
   if (/^ECLI:/i.test(identifier)) return 'ecli';
-  if (/(^|\/)eli\/[a-z_]+\/\d{4}\/\d+/i.test(identifier)) return 'eli';
+  if (/(^|\/)eli\/[a-z_]+\/[^/\s]/i.test(identifier)) return 'eli'; // eli/reg/2016/679/oj, eli/treaty/tfeu_2016/oj
   if (/eur-lex\.europa\.eu|data\.europa\.eu|[?&]uri=|\/eli\//i.test(identifier)) return 'url';
   return 'unrecognised';
 }
@@ -592,7 +592,7 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
       const withZeros = celex.replace(/^(6\d{4}[A-Z]{2})(\d{1,3})$/, (_, head: string, n: string) => head + n.padStart(4, '0'));
       const why = r.failure.reason === 'unconfirmed_not_found' ? 'The 404 was not the API\'s answer about this identifier (not its NOT_FOUND, or a route it does not have), so it says nothing about the identifier.'
         : type === 'ecli' ? 'LexAPI resolves an ECLI only for case law it holds, so this is not proof that the decision does not exist.'
-          : type === 'eli' ? 'No CELEX was found for this ELI: the Publications Office register has no matching work, or the ELI is not in a form LexAPI reads.'
+          : type === 'eli' ? 'No CELEX number was found for this ELI, so the document could not be checked. This does not show that it does not exist.'
             : type === 'celex' ? `The number did not resolve to one document; the error says why.${CASE_RE.test(withZeros) ? ` ${doubtAbout(withZeros)}` : ''}`
               : 'No CELEX number was established from this link.';
       return {
@@ -600,7 +600,7 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
         identifierType: type,
         exists: 'unknown',
         inForce: 'unknown',
-        notChecked: [{ what: 'everything: the identifier did not resolve to a document', call: 'lex_resolve', ...shown(r.failure), note: why }],
+        notChecked: [{ what: 'everything: no CELEX number was established for the identifier', call: 'lex_resolve', ...shown(r.failure), note: why }],
       };
     }
     const b = r.res.body;
@@ -611,23 +611,24 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
         identifierType: type,
         exists: 'unknown',
         inForce: 'unknown',
-        notChecked: [{ what: 'everything: the identifier did not resolve to a document', call: 'lex_resolve', reason: 'unreadable_response', note: 'The answer carried no CELEX number.' }],
+        notChecked: [{ what: 'everything: no CELEX number was established for the identifier', call: 'lex_resolve', reason: 'unreadable_response', note: 'The answer carried no CELEX number.' }],
       };
     }
     verified = b.verified === true;
+    const readAs = typeof b.identifierType === 'string' ? b.identifierType : type; // "url": the CELEX number in a link
     const rest = textAfter(lookUp ? celex : identifier, resolved);
-    const asSent = lookUp ? /^(?:_[A-Z]{2,4})*$/.test(rest ?? '-') : type !== 'url' || rest !== undefined;
+    const asSent = lookUp ? /^(?:_[A-Z]{2,4})*$/.test(rest ?? '-') : readAs !== 'url' || rest !== undefined;
     // Not looked up, and not the number given: 32019D0003 for 32019D0003(01)R(1), 12012E for a link to 12012E/TXT.
-    if (!verified && (lookUp ? !asSent : type === 'url' && rest !== undefined && cutOff(resolved, rest))) {
+    if (!verified && (lookUp ? !asSent : readAs === 'url' && rest !== undefined && cutOff(resolved, rest))) {
       return {
         identifier,
         identifierType: type,
         exists: 'unknown',
         inForce: 'unknown',
-        notChecked: [{ what: 'everything: the identifier did not resolve to a document', call: 'lex_resolve', reason: 'different_document', note: `The answer was ${resolved}, without a lookup. That is not the number given and can be another document, so it was not read.` }],
+        notChecked: [{ what: 'everything: no CELEX number was established for the identifier', call: 'lex_resolve', reason: 'different_document', note: `The answer was ${resolved}, without a lookup. That is not the number given and can be another document, so it was not read.` }],
       };
     }
-    out.identifierType = typeof b.identifierType === 'string' ? b.identifierType : type;
+    out.identifierType = readAs;
     basis.celex = verified && !asSent
       ? `${lookUp ? celex : 'the number in the link'} is not a complete number; lex_resolve gave ${resolved}, confirmed by a register`
       : `lex_resolve (${String(b.resolvedVia ?? out.identifierType)}; ${verified ? 'confirmed by a register' : 'read off the identifier, not looked up'})`;

@@ -343,6 +343,23 @@ describe('numbers with slashes and without leading zeros', () => {
     }
   });
 
+  it('an ELI of any type is resolved, and nothing is said about a number it does not hold', async () => {
+    for (const [identifier, celex] of [['eli/treaty/tfeu_2016/oj', '12016E/TXT'], ['http://data.europa.eu/eli/treaty/tfeu_2016/oj', '12016E/TXT'], ['https://eur-lex.europa.eu/eli/treaty/tfeu_2012/pro_2/oj', '12012E/PRO/02'], ['eli/C/2026/6429/oj', 'C/2026/06429']]) {
+      const { data, calls } = await call('lex_check_citation', { identifier }, (c) => (c.url.pathname.endsWith('/resolve')
+        ? { body: { success: true, identifierType: 'eli', resolvedVia: 'eli-cellar', verified: true, celex } } : metadata(celex)));
+      expect(calls[0].body, identifier).toEqual({ identifier });
+      expect(data, identifier).toMatchObject({ identifierType: 'eli', celex, exists: true, basis: { celex: 'lex_resolve (eli-cellar; confirmed by a register)' } });
+    }
+  });
+
+  it('an ELI without a CELEX: unknown, and the note does not say more than the error', async () => {
+    for (const why of ['The Publications Office has a document with this ELI, but no CELEX number for it.', 'The Publications Office has no document with the ELI http://data.europa.eu/eli/dec/2019/1080/oj.']) {
+      const { data } = await call('lex_check_citation', { identifier: 'eli/dec/2019/1080/oj' }, () => error(404, 'NOT_FOUND', `Could not resolve identifier to a CELEX: eli/dec/2019/1080/oj. ${why}`));
+      expect(data).toMatchObject({ identifierType: 'eli', exists: 'unknown', inForce: 'unknown', notChecked: [{ what: 'everything: no CELEX number was established for the identifier', error: expect.stringContaining(why.slice(0, -1)),
+        note: 'No CELEX number was found for this ELI, so the document could not be checked. This does not show that it does not exist.' }] });
+    }
+  });
+
   it('the document tools take a slashed number, and send it as one path segment', async () => {
     const versions = await call('lex_document_versions', { celexNumber: '12012E/TXT' }, () => ({ body: { success: true, versions: [] } }));
     expect(versions.paths).toEqual(['/documents/12012E%2FTXT/versions']);

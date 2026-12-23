@@ -101,7 +101,26 @@ describe('wording', () => {
       ...fakeDocument(0, 0, { celex: VERSION, ...resolved, asOfResolved: false, asOfReason: 'article_not_in_version' }), content: { articles: [] },
     }));
     expect(data).toMatchObject({ asOfResolved: false, asOfReason: 'article_not_in_version', asOfVersion: { celex: VERSION }, asOfCaveat: { meaning: expect.stringMatching(/has no such article/) } });
-    expect(data.note).toBe('No article is returned for articleId "999": see asOfCaveat.');
+    expect(data.note).toBe('No article is returned for articleId "999": see asOfCaveat. With the same wording and without articleId, view "outline" lists the article ids of this version.');
+  });
+
+  it('batch: the document without the article says so, the others do not', async () => {
+    const none = { ...fakeDocument(0, 0, { celex: '32002L0058' }), content: { articles: [] } };
+    const exact = await call('lex_get_documents_batch', { celexNumbers: [BASE, '32002L0058'], articleId: '2' }, { success: true, documents: [fakeDocument(1, 10), none], errors: [] });
+    expect(exact.data.documents[0]).not.toHaveProperty('note');
+    expect(exact.data.documents[1].note).toMatch(/^No article matched articleId "2"\. The outline .* is returned without articleId\.$/);
+    const current = await call('lex_get_documents_batch', { celexNumbers: ['32002L0058'], articleId: '2', wording: 'current' }, { success: true, documents: [{ ...none, ...resolved, asOfResolved: false, asOfReason: 'article_not_in_version' }], errors: [] });
+    expect(current.data.documents[0].note).toMatch(/^No article is returned for articleId "2": see asOfCaveat\. .*view "outline" lists the article ids/);
+  });
+
+  it('articleId with an include that leaves the articles out: that is the reason given, not a missing article', async () => {
+    const document = { ...fakeDocument(), content: {} };
+    for (const include of [['metadata'], ['recitals']]) {
+      const { data } = await call('lex_get_document', { celexNumber: BASE, articleId: '1', include }, doc(document));
+      expect(data.note, String(include)).toBe('The article is not returned: include lacks "articles".');
+      const batch = await call('lex_get_documents_batch', { celexNumbers: [BASE], articleId: '1', include }, { success: true, documents: [document], errors: [] });
+      expect(batch.data.documents[0].note, String(include)).toBe('The article is not returned: include lacks "articles".');
+    }
   });
 
   // With articleId or include the API leaves `content` out when there is no text.

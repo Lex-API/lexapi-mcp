@@ -351,8 +351,12 @@ function noteArticleMiss(a: DocArgs, shaped: Record<string, unknown>): Record<st
   if (!a.articleId || shaped.content === null) return shaped;
   const c = isObj(shaped.content) ? shaped.content : {};
   if (Array.isArray(c.articles) && c.articles.length) return shaped;
+  if (a.include?.length && !a.include.includes('articles')) return { ...shaped, note: 'The article is not returned: include lacks "articles".' };
   // Not established with `wording: "current"`: asOfCaveat names the cause.
-  if (shaped.asOfResolved === false) return { ...shaped, note: `No article is returned for articleId "${a.articleId}": see asOfCaveat.` };
+  if (shaped.asOfResolved === false) {
+    const ids = shaped.asOfReason === 'article_not_in_version' ? ' With the same wording and without articleId, view "outline" lists the article ids of this version.' : '';
+    return { ...shaped, note: `No article is returned for articleId "${a.articleId}": see asOfCaveat.${ids}` };
+  }
   return {
     ...shaped,
     note: `No article matched articleId "${a.articleId}". The outline (article ids, or paragraphs for documents without articles) is returned without articleId.`,
@@ -621,7 +625,7 @@ export const tools: ToolDef[] = [
         failed: b.failed,
         textUnavailable: b.textUnavailable,
         trimmedReason: b.trimmed ? b.trimmedReason : undefined,
-        documents: docs.map((d) => noteWordingIgnored(a, res.headers, shapeDocument(d, {}, contentOpts({ ...a, view: batchView, offset: undefined }, per)))),
+        documents: docs.map((d) => noteWordingIgnored(a, res.headers, noteArticleMiss(a, shapeDocument(d, {}, contentOpts({ ...a, view: batchView, offset: undefined }, per))))),
         errors: b.errors,
       }));
     },
