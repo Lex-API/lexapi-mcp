@@ -54,7 +54,7 @@ const STOPS_ALL = new Set<FailureReason>(['credits_exhausted', 'rate_limited', '
  * they end the tool call.
  */
 /** A 404 for a route the API does not have, not an answer about a document (a boolean, so the caller's type is not narrowed). */
-function routeMissing(err: LexAPIError): boolean {
+export function routeMissing(err: LexAPIError): boolean {
   return isUnknownEndpoint(err);
 }
 
@@ -200,10 +200,67 @@ const CELEX_SHAPE_RE = /^[0-9CE]\d{4}[A-Z]{1,2}\d[0-9A-Z()._-]*$/;
 /** A token that starts with a sector digit: sent as a CELEX as it is, so a mistyped one is answered by the read. */
 const LOOSE_CELEX_RE = /^\d[0-9A-Z()._-]{4,}$/;
 
+/** A CELEX written with slashes: a treaty text (12012E/TXT) or an Official Journal notice (C/2026/06429). */
+export const SLASH_CELEX_RE = /^(?=.{1,30}$)(?:[01]\d{4}[A-Z][0-9A-Z]*(?:\/[0-9A-Z()]+)+(?:-\d{8})?|C\/?\d{4}(?:\/[0-9A-Z()]+)+\/?)$/;
+
+function isCelexForm(celex: string): boolean {
+  return CELEX_SHAPE_RE.test(celex) || LOOSE_CELEX_RE.test(celex) || SLASH_CELEX_RE.test(celex);
+}
+
+// Many types are numbered with five digits since 2023 (32024D01459), some beside four.
+const SINCE_2023 = '20(?:2[3-9]|[3-9]\\d)';
+const FIVE_DIGIT_ACT = `(?:2${SINCE_2023}[ADPX]|3${SINCE_2023}[ABCDGHQY])`;
+// Some acts are numbered by date, with a (01) after it (21994A1223(01)): those of types A, C, G, P, Q, X, Y, and recommendations (H) whose number is a date.
+const DAY = '(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])';
+const FOUR_DIGIT_ACT = `(?!M|[ACGPQXY]\\d{4}(?!\\()|H${DAY}(?!\\())[A-Z]\\d{4}`;
+/**
+ * The complete standard forms of a CELEX number, with their zeros. Only for one
+ * of these does a 404 show that the document does not exist. Any other number
+ * can be a short, old or printed way to write one that does: 32016R679,
+ * 21994A1223, C/2026/6429. Case law is not here: a judgment in joined cases
+ * has the number of the first one only. What is missing is reported as "unknown".
+ */
+const COMPLETE_CELEX_RE = new RegExp(`^(?:(?:${[
+  `(?!${FIVE_DIGIT_ACT}|4${SINCE_2023})[234]\\d{4}${FOUR_DIGIT_ACT}`, // agreements, legislation
+  `${FIVE_DIGIT_ACT}\\d{5}`,
+  '5\\d{4}(?!A[ST]|TA|X)[A-Z]{2}\\d{4}', // preparatory acts
+].join('|')})(?:\\(\\d{2}\\))?(?:R\\(\\d{2}\\))?|${[
+  `0(?:(?!${SINCE_2023}[CDQ])\\d{4}${FOUR_DIGIT_ACT}|${SINCE_2023}[CDQ]\\d{5})(?:\\(\\d{2}\\))?-\\d{8}`, // consolidated versions
+  '1\\d{4}[A-Z]\\d{3}', // treaty articles
+  '9(?:19\\d\\d|200\\d|201[0-4])E\\d{6}', // parliamentary questions; EUR-Lex has none after 2014
+].join('|')})$`);
+const NOT_COMPLETE_NOTE = 'A 404 shows that a document does not exist only for a number in a complete standard form, such as 32016R0679 (with its zeros) or 21994A1223(01) (with what follows the date), and this number was not recognised as one. lex_resolve may find the document it means.';
+
+/** Digits or a letter are missing (32016R679, 32013R0952R(4), 52026XC6603, C/2026/6429, 12012E/PRO/2, 61962J0026): short for another number. 12016EN02 is complete. */
+const SHORT_RE = new RegExp(`^(?!1\\d{4}[A-Z]N\\d\\d$)[0-9CE]\\d{4}[A-Z]{1,2}\\d{1,3}(?!\\d)|^5${SINCE_2023}X[A-Z]\\d{4}$|^6\\d{4}[A-Z]\\d{4}$|^C/\\d{4}/\\d{1,4}$|/\\d$|\\(\\d\\)`);
+/** A judgment, order or opinion: year, court, case number. */
+const CASE_RE = /^6(19[5-9]\d|20[0-4]\d)(CJ|CO|CC|TJ|TO|FJ|FO)(\d{4})(?:\(\d{2}\))?$/;
+/** Decisions, recommendations and acts of type B since 2023: four digits, or five. */
+const FOUR_OR_FIVE_RE = new RegExp(`^(3${SINCE_2023}(?:[BD]|H(?!${DAY})))(\\d{4})$`);
+
+/** Why a 404 for this number does not show that the document does not exist; undefined when it does show it. */
+function doubtAbout(celex: string): string | undefined {
+  if (COMPLETE_CELEX_RE.test(celex)) return undefined;
+  const c = CASE_RE.exec(celex);
+  if (c) {
+    const [, year, type, number] = c;
+    // Until 1989 the titles name most cases of the Court of Justice without "C-"; without it both are found.
+    const bare = type[0] === 'C' && Number(year) <= 1989;
+    const caseNumber = `${bare ? '' : `${type[0]}-`}${Number(number)}/${year.slice(2)}`;
+    return `EUR-Lex gives a judgment in joined cases the number of the first case only, so this does not show that the case does not exist. Search the case number in titles: lex_search with query: "${caseNumber}" (with the quotation marks) and textScope: title. ${bare ? 'Other documents, such as regulations, can have the same number: read the titles. ' : ''}No hit does not settle it: titles can write joined cases as a range (${bare ? '28 to 30-62' : 'C-501/12 to C-506/12'}). Search the parties too.`;
+  }
+  const act = FOUR_OR_FIVE_RE.exec(celex);
+  if (act) return `Since 2023 acts of this type have four or five digits: check ${act[1]}0${act[2]} too. If neither is found, the act does not exist under this number.`;
+  return NOT_COMPLETE_NOTE;
+}
+
+const DISAGREE_NOTE = 'lex_resolve found this number in a register, and this read says that it does not exist. The two disagree, so neither is reported as the answer.';
+const WORKED_OUT_NOTE = 'The number was worked out from the identifier and not confirmed, so this does not show that the document the identifier names does not exist.';
+const BASE_ACT_NOTE = 'The number of the base act was worked out from the consolidated version, so this does not show that the act does not exist.';
+
 /**
  * A tag after a CELEX number that names a summary or another rendition of the
- * same work (`_SUM`, `_RES`). The API's resolver answers with the CELEX
- * without it.
+ * same work (`_SUM`, `_RES`). Some documents exist only with it.
  */
 const VARIANT_TAG_RE = /_[A-Z]{2,4}$/;
 
@@ -215,6 +272,22 @@ function withoutVariantTag(celex: string): string {
 
 function withoutTagNote(celex: string, untagged: string): string {
   return `the CELEX as given, without its ${celex.slice(untagged.length)} tag (a summary or rendition of the same document)`;
+}
+
+const TAG_CUT_NOTE = 'Only the number without its tag was looked up, and a document can exist with the tag alone, so this does not show that it does not exist.';
+
+/** What follows the number in the identifier, a link for example; undefined when the identifier does not contain it. */
+function textAfter(identifier: string, celex: string): string | undefined {
+  let text = identifier;
+  try { for (let i = 0; i < 2; i++) text = decodeURIComponent(text); } catch { /* a % that encodes nothing: as far as it was read */ }
+  const at = text.toUpperCase().indexOf(celex);
+  return at === -1 ? undefined : text.slice(at + celex.length);
+}
+
+/** The number in a link goes on after `celex`: 32019D0166 of 32019D0166(01), 12012E of 12012E/TXT. */
+function cutOff(celex: string, rest: string): boolean {
+  const more = /^\/[0-9A-Z()/-]+/i.exec(rest)?.[0];
+  return /^[0-9A-Z(]/i.test(rest) || (more !== undefined && SLASH_CELEX_RE.test(celex + more.toUpperCase()));
 }
 
 function upperCelex(v: string): string {
@@ -253,6 +326,11 @@ function consolidatedPointers(md: Obj): Obj {
     upcomingConsolidated: md.upcomingConsolidated ?? ta.upcomingConsolidated,
     newestConsolidated: md.newestConsolidated ?? ta.newestConsolidated,
   });
+}
+
+/** The API's own statement whether a newer consolidated version exists; {} from an API that does not make one. */
+function consolidationStatusOf(md: Obj): Obj {
+  return compact({ consolidationStatus: md.consolidationStatus, consolidationCheckedAt: md.consolidationCheckedAt, repealNotice: md.repealNotice });
 }
 
 /** A date compared with the dates the API returned for a document. */
@@ -473,7 +551,7 @@ const UNMAPPED_ARTICLE = 'This form could not be mapped to one article number (f
  */
 function guessType(identifier: string): string {
   if (/^ECLI:/i.test(identifier)) return 'ecli';
-  if (/(^|\/)eli\/[a-z_]+\/\d{4}\/\d+/i.test(identifier)) return 'eli';
+  if (/(^|\/)eli\/[a-z_]+\/[^/\s]/i.test(identifier)) return 'eli'; // eli/reg/2016/679/oj, eli/treaty/tfeu_2016/oj
   if (/eur-lex\.europa\.eu|data\.europa\.eu|[?&]uri=|\/eli\//i.test(identifier)) return 'url';
   return 'unrecognised';
 }
@@ -489,7 +567,7 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
   let celex = upperCelex(identifier);
 
   // A shape that is none of the identifiers read here is not sent anywhere.
-  if (!CELEX_SHAPE_RE.test(celex) && !LOOSE_CELEX_RE.test(celex) && guessType(identifier) === 'unrecognised') {
+  if (!isCelexForm(celex) && guessType(identifier) === 'unrecognised') {
     return {
       identifier,
       identifierType: 'unrecognised',
@@ -499,45 +577,62 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
     };
   }
 
-  if (CELEX_SHAPE_RE.test(celex) || LOOSE_CELEX_RE.test(celex)) {
+  // A number with a tag (_SUM, _RES) is resolved: the document can be the number without it, or the tagged one.
+  // So is one that is cut short: the API looks it up as written and with its zeros.
+  const lookUp = isCelexForm(celex) && (withoutVariantTag(celex) !== celex || (SHORT_RE.test(celex) && !COMPLETE_CELEX_RE.test(celex)));
+  let verified = false;
+  if (isCelexForm(celex) && !lookUp) {
     out.identifierType = 'celex';
     basis.celex = 'the CELEX as given';
-    const untagged = withoutVariantTag(celex);
-    if (untagged !== celex) {
-      basis.celex = withoutTagNote(celex, untagged);
-      celex = untagged;
-    }
   } else {
-    const r = await calls.run((c) => c.resolve({ identifier }));
-    const type = guessType(identifier);
+    const r = await calls.run((c) => c.resolve({ identifier: lookUp ? celex : identifier }));
+    const type = lookUp ? 'celex' : guessType(identifier);
     if (r.failure) {
       if (!['not_found', 'unconfirmed_not_found', 'rejected'].includes(r.failure.reason)) throw asThrown(r.failure);
+      const withZeros = celex.replace(/^(6\d{4}[A-Z]{2})(\d{1,3})$/, (_, head: string, n: string) => head + n.padStart(4, '0'));
       const why = r.failure.reason === 'unconfirmed_not_found' ? 'The 404 was not the API\'s answer about this identifier (not its NOT_FOUND, or a route it does not have), so it says nothing about the identifier.'
         : type === 'ecli' ? 'LexAPI resolves an ECLI only for case law it holds, so this is not proof that the decision does not exist.'
-          : type === 'eli' ? 'No CELEX was found for this ELI: the Publications Office register has no matching work, or the ELI is not in a form LexAPI reads.'
-            : 'The identifier was not recognised as a CELEX, EUR-Lex URL, ELI or ECLI.';
+          : type === 'eli' ? 'No CELEX number was found for this ELI, so the document could not be checked. This does not show that it does not exist.'
+            : type === 'celex' ? `The number did not resolve to one document; the error says why.${CASE_RE.test(withZeros) ? ` ${doubtAbout(withZeros)}` : ''}`
+              : 'No CELEX number was established from this link.';
       return {
         identifier,
         identifierType: type,
         exists: 'unknown',
         inForce: 'unknown',
-        notChecked: [{ what: 'everything: the identifier did not resolve to a document', call: 'lex_resolve', ...shown(r.failure), note: why }],
+        notChecked: [{ what: 'everything: no CELEX number was established for the identifier', call: 'lex_resolve', ...shown(r.failure), note: why }],
       };
     }
     const b = r.res.body;
     const resolved = isObj(b) && b.success !== false && typeof b.celex === 'string' ? upperCelex(b.celex) : '';
-    if (!CELEX_SHAPE_RE.test(resolved) && !/^[0-9A-Z][0-9A-Z()._-]{4,}$/.test(resolved)) {
+    if (!/^[0-9A-Z][0-9A-Z()._/-]{4,}$/.test(resolved)) {
       return {
         identifier,
         identifierType: type,
         exists: 'unknown',
         inForce: 'unknown',
-        notChecked: [{ what: 'everything: the identifier did not resolve to a document', call: 'lex_resolve', reason: 'unreadable_response', note: 'The answer carried no CELEX number.' }],
+        notChecked: [{ what: 'everything: no CELEX number was established for the identifier', call: 'lex_resolve', reason: 'unreadable_response', note: 'The answer carried no CELEX number.' }],
       };
     }
+    verified = b.verified === true;
+    const readAs = typeof b.identifierType === 'string' ? b.identifierType : type; // "url": the CELEX number in a link
+    const rest = textAfter(lookUp ? celex : identifier, resolved);
+    const asSent = lookUp ? /^(?:_[A-Z]{2,4})*$/.test(rest ?? '-') : readAs !== 'url' || rest !== undefined;
+    // Not looked up, and not the number given: 32019D0003 for 32019D0003(01)R(1), 12012E for a link to 12012E/TXT.
+    if (!verified && (lookUp ? !asSent : readAs === 'url' && rest !== undefined && cutOff(resolved, rest))) {
+      return {
+        identifier,
+        identifierType: type,
+        exists: 'unknown',
+        inForce: 'unknown',
+        notChecked: [{ what: 'everything: no CELEX number was established for the identifier', call: 'lex_resolve', reason: 'different_document', note: `The answer was ${resolved}, without a lookup. That is not the number given and can be another document, so it was not read.` }],
+      };
+    }
+    out.identifierType = readAs;
+    basis.celex = verified && !asSent
+      ? `${lookUp ? celex : 'the number in the link'} is not a complete number; lex_resolve gave ${resolved}, confirmed by a register`
+      : `lex_resolve (${String(b.resolvedVia ?? out.identifierType)}; ${verified ? 'confirmed by a register' : 'read off the identifier, not looked up'})`;
     celex = resolved;
-    out.identifierType = typeof b.identifierType === 'string' ? b.identifierType : type;
-    basis.celex = `lex_resolve (${String(b.resolvedVia ?? out.identifierType)}; ${b.verified === true ? 'confirmed by a register' : 'read off the identifier, not looked up'})`;
   }
   out.celex = celex;
 
@@ -553,16 +648,24 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
   const unknownArticle = a.article && !ref ? { article: { requested: a.article, found: 'unknown', note: UNMAPPED_ARTICLE } } : {};
 
   if (read.failure) {
-    // Only the API's own NOT_FOUND says the document does not exist.
-    if (read.failure.reason === 'not_found') {
+    const notFound = read.failure.reason === 'not_found';
+    // Why the API's NOT_FOUND does not show that the document meant does not exist, if it does not.
+    const rest = textAfter(identifier, celex);
+    const doubt = !notFound ? undefined
+      : verified ? DISAGREE_NOTE
+        : rest?.startsWith('_') ? TAG_CUT_NOTE
+          : rest === undefined || /^[0-9A-Z(]/i.test(rest) ? WORKED_OUT_NOTE
+            : doubtAbout(celex);
+    if (notFound && !doubt) {
       out.exists = false;
       basis.exists = `${call}: ${read.failure.error}`;
       out.inForce = 'unknown';
       out.basis = basis;
       return { ...out, ...calls.footer() };
     }
-    // Nothing was obtained at all: the API error is the answer.
-    if (!calls.succeeded && read.failure.reason !== 'unconfirmed_not_found') throw asThrown(read.failure);
+    // Nothing was obtained at all: the API error is the answer. A number with slashes can be one the API does not read.
+    if (!calls.succeeded && !doubt && read.failure.reason !== 'unconfirmed_not_found'
+      && !(read.failure.reason === 'rejected' && SLASH_CELEX_RE.test(celex))) throw asThrown(read.failure);
     return {
       ...out,
       exists: 'unknown',
@@ -573,7 +676,7 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
         what,
         call,
         ...shown(read.failure),
-        note: read.failure.reason === 'unconfirmed_not_found' ? 'The 404 was not the API\'s answer about this document (not its NOT_FOUND, or a route it does not have), so it does not show that the document does not exist.' : undefined,
+        note: doubt ?? (read.failure.reason === 'unconfirmed_not_found' ? 'The 404 was not the API\'s answer about this document (not its NOT_FOUND, or a route it does not have), so it does not show that the document does not exist.' : undefined),
       })],
       ...calls.footer(),
     };
@@ -616,8 +719,9 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
   else basis.inForce = `${call}: the act's status today, as recorded by the Publications Office${md.baseCelex ? ` for ${String(md.baseCelex)}` : ''}; amendments are not covered`;
 
   const pointers = consolidatedPointers(d);
-  if (Object.keys(pointers).length) Object.assign(out, pointers);
-  else if (/^3/.test(celex)) out.latestConsolidated = 'not_reported';
+  const status = consolidationStatusOf(d);
+  Object.assign(out, status, pointers);
+  if (!Object.keys(pointers).length && !status.consolidationStatus && /^3/.test(celex)) out.latestConsolidated = 'not_reported';
 
   const consolidated = consolidatedBaseOf(celex) !== null;
   if (ref && a.article) {
@@ -668,6 +772,9 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
         number: hit.number,
         title: hit.title,
         excerpt: truncate(text, 300),
+        note: out.consolidationStatus === 'newer_version_exists'
+          ? `This is the text ${consolidated ? 'of this consolidated version' : 'as published'}; the newer version may have changed the article. For the current text: lex_get_document with wording "current" and articleId "${ref.number}".`
+          : undefined,
         checkedIn: celex,
         language: md.languageFallback ? md.language : undefined,
         notChecked: ref.rest ? `"${ref.rest}": only the article was looked up, not a paragraph or point of it.` : undefined,
@@ -875,7 +982,10 @@ export async function actHistory(a: HistoryArgs, client: LexAPIClient): Promise<
   // An act the API says does not exist has no history: its relations, if the
   // graph holds any for this id, are not shown as the changes of an act.
   if (meta.failure?.reason === 'not_found') {
-    return { ...out, exists: false, inForce: 'unknown', basis: { ...basis, exists: `lex_get_metadata: ${meta.failure.error}` }, ...calls.footer() };
+    const note = untagged !== requested ? TAG_CUT_NOTE
+      : celex !== untagged ? BASE_ACT_NOTE
+        : doubtAbout(celex);
+    return compact({ ...out, exists: note ? 'unknown' : false, note, inForce: 'unknown', basis: { ...basis, exists: `lex_get_metadata: ${meta.failure.error}` }, ...calls.footer() });
   }
   // Nothing was obtained and the API said why: its error is the answer.
   if (edges.failure?.cause && meta.failure && meta.failure.reason !== 'unconfirmed_not_found') throw asThrown(edges.failure);
@@ -902,8 +1012,9 @@ export async function actHistory(a: HistoryArgs, client: LexAPIClient): Promise<
     if (out.inForce === 'unknown') out.inForceNote ??= IN_FORCE_UNKNOWN;
     else basis.inForce = "lex_get_metadata: the act's status today, as recorded by the Publications Office";
     const pointers = consolidatedPointers(d);
-    if (Object.keys(pointers).length) {
-      Object.assign(out, pointers);
+    const status = consolidationStatusOf(d);
+    if (Object.keys(pointers).length || status.consolidationStatus) {
+      Object.assign(out, status, pointers);
       basis.consolidated = 'lex_get_metadata: the versions the API had looked up, not a full list; consolidated texts are documentation without legal force';
     } else {
       out.consolidatedVersions = 'not_reported';

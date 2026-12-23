@@ -118,7 +118,12 @@ describe('MCP protocol (in-memory)', () => {
     // lex_test_webhook says its request cannot be recalled and the secret
     // argument of lex_create_webhook says to leave it out: measured 68.74k.
     // lex_research says how hits below min_score are marked: measured 69.0k.
-    expect(listJson.length).toBeLessThan(69_100);
+    // The wording parameter on the three document tools: measured 69.56k;
+    // limit raised deliberately to 69.7k. The wording parameter on
+    // lex_semantic_legislation and the null answer of lex_resolve: measured
+    // 70.02k. Repealed acts and consolidationStatus in the descriptions:
+    // measured 70.31k; limit raised deliberately to 70.5k.
+    expect(listJson.length).toBeLessThan(70_500);
     expect(listJson).not.toContain(String(Number.MAX_SAFE_INTEGER));
     // [tool, parameter, minimum], as a client receives them.
     const whole: Array<[string, string, number]> = [
@@ -142,12 +147,14 @@ describe('MCP protocol (in-memory)', () => {
     // 59.25k with lex_legislation_as_of, 60.22k with national asOf, 60.25k with the asOf wording;
     // 60.49k with the 0.6.0 release-review cost texts (2026-11-20; limit raised deliberately).
     // 61.27k with destructiveHint: false stated on the 32 read-only tools; limit 61.8k.
+    // 62.09k with the wording parameter; 62.55k with it on the semantic search; limit 62.8k.
+    // 62.84k with repealed acts and consolidationStatus in the descriptions; limit 63k.
     const roServer = createLexServer(new LexAPIClient({ apiKey: 'lex_good', baseUrl: apiUrl }), { readOnly: true });
     const [ra, rb] = InMemoryTransport.createLinkedPair();
     await roServer.connect(ra);
     const roClient = new Client({ name: 'test', version: '1.0.0' });
     await roClient.connect(rb);
-    expect(JSON.stringify((await roClient.listTools()).tools).length).toBeLessThan(61_800);
+    expect(JSON.stringify((await roClient.listTools()).tools).length).toBeLessThan(63_000);
     expect(listJson).not.toContain('"ga","hr","hu"'); // the 24-language enum is not repeated
     // N11: instructions cover reading a known article on a past date.
     expect(client.getInstructions()).toMatch(/consolidated version for a date/);

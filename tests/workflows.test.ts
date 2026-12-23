@@ -633,16 +633,27 @@ describe('lex_check_citation', () => {
     // A mistyped CELEX is sent as it is: the read answers, without a resolve.
     const typo = await call('lex_check_citation', { identifier: '3206R0679' }, () => notFound('Document 3206R0679 does not exist on EUR-Lex'));
     expect(typo.paths).toEqual(['/documents/metadata']);
-    expect(typo.data).toMatchObject({ celex: '3206R0679', exists: false });
+    expect(typo.data).toMatchObject({ celex: '3206R0679', exists: 'unknown' });
   });
 
-  it('a CELEX with a variant tag (_SUM, _RES) is read as the CELEX without it, as the API resolves it', async () => {
-    for (const identifier of ['32016R0679_SUM', 'celex:32016r0679_sum', '32016R0679_RES', '32016R0679_INF']) {
-      const { data, calls, paths } = await call('lex_check_citation', { identifier }, () => ({ body: metadata() }));
-      expect(paths, identifier).toEqual(['/documents/metadata']);
-      expect(calls[0].body, identifier).toEqual({ celexNumber: '32016R0679' });
-      expect(data, identifier).toMatchObject({ identifier, identifierType: 'celex', celex: '32016R0679', exists: true });
-      expect(data.basis.celex).toMatch(/^the CELEX as given, without its _(SUM|RES|INF) tag \(a summary or rendition of the same document\)$/);
+  /** /resolve answering `celex` for a number with a tag, then the read of it. */
+  const tagRoute = (celex: string, verified: boolean, read?: Reply) => (c: Call): Reply => (c.url.pathname.endsWith('/resolve')
+    ? { body: { success: true, identifierType: 'celex', resolvedVia: 'celex', verified, celex, urls: {} } }
+    : read ?? { body: metadata({ celex, celexNumber: celex }) });
+
+  it('a CELEX with a variant tag (_SUM, _EXT) is resolved as given, and the document the API names is read', async () => {
+    for (const [identifier, sent, celex] of [
+      ['62018CJ0311_SUM', '62018CJ0311_SUM', '62018CJ0311'],
+      ['celex:62018cj0311_res', '62018CJ0311_RES', '62018CJ0311'],
+      ['62018CJ0311_RES_SUM', '62018CJ0311_RES_SUM', '62018CJ0311'],
+      ['62025TJ0204_EXT', '62025TJ0204_EXT', '62025TJ0204_EXT'], // only the tagged document exists
+    ]) {
+      const { data, calls, paths } = await call('lex_check_citation', { identifier }, tagRoute(celex, true));
+      expect(paths, identifier).toEqual(['/resolve', '/documents/metadata']);
+      expect(calls[0].body, identifier).toEqual({ identifier: sent });
+      expect(calls[1].body, identifier).toEqual({ celexNumber: celex });
+      expect(data, identifier).toMatchObject({ identifier, identifierType: 'celex', celex, exists: true });
+      expect(data.basis.celex, identifier).toBe('lex_resolve (celex; confirmed by a register)');
     }
     // A corrigendum, a consolidated version and a qualified act are other documents: read as given.
     for (const identifier of ['32013R0952R(04)', '02016R0679-20180524', '32019D0003(01)', '32016R0679_1', '32016R0679_ABCDE']) {
@@ -650,6 +661,26 @@ describe('lex_check_citation', () => {
       expect(calls[0].body, identifier).toEqual({ celexNumber: identifier });
       expect(data.basis.celex, identifier).toBe('the CELEX as given');
     }
+  });
+
+  it('a CELEX with a variant tag is never reported as absent', async () => {
+    // Neither document found: the API's reason is passed on.
+    const none = await call('lex_check_citation', { identifier: '32016R9999_SUM' }, () => notFound('Could not resolve identifier to a CELEX: 32016R9999_SUM. The Publications Office has no document 32016R9999.'));
+    expect(none.paths).toEqual(['/resolve']);
+    expect(none.data).toMatchObject({ identifierType: 'celex', exists: 'unknown', notChecked: [{ call: 'lex_resolve', reason: 'not_found', note: 'The number did not resolve to one document; the error says why.' }] });
+    expect(none.data.notChecked[0].error).toContain('The Publications Office has no document 32016R9999');
+    // The tag was cut without a lookup (an older API), and the plain number is not found.
+    const gone = notFound('Document 62025TJ0204 does not exist on EUR-Lex');
+    for (const identifier of ['62025TJ0204_EXT', 'https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62025TJ0204_EXT&from=EN']) {
+      for (const article of [undefined, '1']) {
+        const { data } = await call('lex_check_citation', { identifier, article }, tagRoute('62025TJ0204', false, gone));
+        expect(data, identifier).toMatchObject({ celex: '62025TJ0204', exists: 'unknown', inForce: 'unknown', basis: { celex: 'lex_resolve (celex; read off the identifier, not looked up)' } });
+        expect(data.notChecked[0], identifier).toMatchObject({ reason: 'not_found', note: expect.stringMatching(/^Only the number without its tag was looked up/) });
+      }
+    }
+    // A link without a tag: the read's 404 still says so.
+    const plain = await call('lex_check_citation', { identifier: 'https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32016R9999' }, tagRoute('32016R9999', false, notFound('Document 32016R9999 does not exist on EUR-Lex')));
+    expect(plain.data).toMatchObject({ celex: '32016R9999', exists: false });
   });
 
   it('what the API can resolve is sent to it: a URL without a scheme, a uri= parameter, a bare ELI path', async () => {
@@ -715,7 +746,7 @@ describe('lex_check_citation', () => {
     const d = byName.lex_check_citation.description;
     expect(d).toMatch(/"unknown" when the check could not be made, which does not mean that the document or article does not exist/);
     expect(d).toMatch(/article\.found: true shows that the article unit is in the text compared, not that the citation supports a claim/);
-    expect(d).toMatch(/For an EU act \(CELEX sector 3\), latestConsolidated is "not_reported" unless the API has it/);
+    expect(d).toMatch(/For an EU act \(CELEX sector 3\), consolidationStatus says .*; "not_reported" means that the API did not say, not that none exists/);
   });
 
   it('a national id: a repealed act, a unit that is not there, a date after the end', async () => {
@@ -1028,7 +1059,7 @@ describe('lex_act_history', () => {
     expect(data).toMatchObject({ celex: '32006R1907', requested: '02006R1907-20260622' });
   });
 
-  it('a CELEX with a variant tag (_SUM, _RES) is read as the act without it, as lex_check_citation reads it', async () => {
+  it('a CELEX with a variant tag (_SUM, _RES) is read as the act without it', async () => {
     for (const [given, requested] of [['32006R1907_SUM', '32006R1907_SUM'], ['celex:32006r1907_sum', '32006R1907_SUM'], ['32006R1907_RES', '32006R1907_RES']]) {
       const { data, paths } = await call('lex_act_history', { celexNumber: given }, route({}));
       expect(paths[0], given).toBe('/citations/cited-by/32006R1907');
@@ -1036,7 +1067,7 @@ describe('lex_act_history', () => {
       expect(data.basis.celex, given).toBe(`the CELEX as given, without its ${requested.slice(-4)} tag (a summary or rendition of the same document)`);
     }
     const gone = await call('lex_act_history', { celexNumber: '32006R1907_SUM' }, route({ act: notFound('Document 32006R1907 does not exist on EUR-Lex') }));
-    expect(gone.data).toMatchObject({ celex: '32006R1907', requested: '32006R1907_SUM', exists: false });
+    expect(gone.data).toMatchObject({ celex: '32006R1907', requested: '32006R1907_SUM', exists: 'unknown', note: expect.stringMatching(/^Only the number without its tag was looked up/) });
     expect(gone.data.basis.celex).toMatch(/without its _SUM tag/);
     const plain = await call('lex_act_history', { celexNumber: '32006R1907' }, route({}));
     expect(plain.data.basis).not.toHaveProperty('celex');

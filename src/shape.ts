@@ -113,13 +113,25 @@ export function inForceFields(o: Obj): Obj {
   return out;
 }
 
+// ── Consolidation status ───────────────────────────────────────────
+// Whether a consolidated version newer than this text exists (API 3.5.0),
+// on EU documents, metadata and search rows. Passed on as the API gives it.
+export const CONSOLIDATION_KEYS = [
+  'consolidationStatus', 'consolidationCheckedAt',
+  'latestConsolidated', 'upcomingConsolidated', 'newestConsolidated', 'repealNotice',
+] as const;
+
+// What `wording: "current"` adds to a document.
+const WORDING_KEYS = ['celexRequested', 'asOf', 'asOfResolved', 'asOfReason', 'asOfNote', 'asOfVersion', 'partsNotInVersion'] as const;
+
 // ── Document metadata ──────────────────────────────────────────────
 const META_KEYS = [
   'title', 'titleLanguage', 'documentType', 'documentTypeCode', 'author',
   'dateOfDocumentISO', 'dateOfEffectISO', 'dateOfPublicationISO', 'dateType',
   'ecli', 'eli', 'caseNumber', 'parties', 'subject',
   'language', 'languageRequested', 'languageFallback', 'version', 'fetchedAt',
-  'latestConsolidated', 'upcomingConsolidated', 'newestConsolidated',
+  ...WORDING_KEYS,
+  ...CONSOLIDATION_KEYS,
   ...IN_FORCE_KEYS,
 ] as const;
 
@@ -141,7 +153,9 @@ export function shapeMetadata(doc: Obj, headers: LexResponse['headers'] = {}): O
   const ta = doc.textAvailability;
   if (isObj(ta) && !(ta.available === true && Object.keys(ta).length === 1)) out.textAvailability = ta;
   Object.assign(out, consolidatedLabel(out.celex) ?? {});
-  return compact(out);
+  if (doc.asOfResolved === false) out.asOfCaveat = currentWordingCaveat(doc);
+  // With `wording: "current"` the API says null when the status is not known.
+  return { ...compact(out), ...(doc.inForce === null && doc.asOfResolved !== undefined ? { inForce: null } : {}) };
 }
 
 // ── Document content with a character budget ───────────────────────
@@ -161,6 +175,8 @@ export interface ContentOptions {
    * offset, the only way that tool reads on.
    */
   noPartSelection?: boolean;
+  /** The document was read with `wording: "current"`: the calls the reading hint suggests need it again. */
+  current?: boolean;
 }
 
 const PART_ORDER = ['articles', 'recitals', 'paragraphs', 'annexes', 'tables', 'sections', 'fullText'] as const;
@@ -268,7 +284,8 @@ function readingHint(content: Obj, opts?: ContentOptions): string {
   if (has('annexes')) ways.push('the annexes with include ["annexes"]');
   if (has('tables')) ways.push('the tables with include ["tables"]');
   if (!ways.length && typeof content.fullText === 'string' && content.fullText) ways.push('the text with include ["fullText"] (or view "full")');
-  return ways.length ? `Read on: ${ways.join('; ')}. Long parts continue with offset.` : 'The document has no body text.';
+  if (!ways.length) return 'The document has no body text.';
+  return `Read on: ${ways.join('; ')}. Long parts continue with offset.${opts?.current ? ' Keep wording "current" in these calls; without it they read the document of the CELEX sent.' : ''}`;
 }
 
 function outlineOf(content: Obj, maxChars: number, offset: number): { outline: Obj; note?: string } {
@@ -388,11 +405,12 @@ function firstArticleId(content: Obj): string | undefined {
 export function shapeDocument(doc: unknown, headers: LexResponse['headers'], opts: ContentOptions): Obj {
   if (!isObj(doc)) return {};
   const out = shapeMetadata(doc, headers);
-  if (doc.content === null) {
-    out.content = null; // no text published — textAvailability says why
+  // No text: textAvailability says why. With articleId or include the API leaves `content` out then.
+  if (doc.content === null || (doc.content === undefined && isObj(doc.textAvailability) && doc.textAvailability.available === false)) {
+    out.content = null;
     return out;
   }
-  const { content, note } = shapeContent(doc.content, opts);
+  const { content, note } = shapeContent(doc.content, { ...opts, current: doc.asOfResolved !== undefined });
   if (content) out.content = content;
   if (note) out.note = note;
   return out;
@@ -413,6 +431,7 @@ export function shapeSearchResult(r: unknown): Obj {
     // 24 codes per hit is a lot of tokens for "all of them".
     languages: langs.length && langs.length < ALL_LANGS ? langs.join(',') : undefined,
     url: r.url,
+    ...Object.fromEntries(CONSOLIDATION_KEYS.map((k) => [k, r[k]])),
   });
 }
 
@@ -501,7 +520,7 @@ export function shapeCaseLaw(res: LexResponse<Json>): Obj {
 
 export function shapeLegislationHit(r: unknown): Obj {
   if (!isObj(r)) return {};
-  return compact({
+  const out: Obj = compact({
     law_id: r.law_id,
     law_title: r.law_title,
     article_ref: r.article_ref,
@@ -517,33 +536,44 @@ export function shapeLegislationHit(r: unknown): Obj {
     baseCelex: r.baseCelex,
     consolidatedNote: r.consolidatedNote,
     baseAct: isObj(r.baseAct) ? compact({ ...r.baseAct, score: round3(r.baseAct.score) }) : undefined,
-    // asOf resolution.
+    // asOf and wording "current".
     asOf: r.asOf,
     asOfResolved: r.asOfResolved,
     asOfReason: r.asOfReason,
+    asOfNote: r.asOfNote,
     asOfVersion: r.asOfVersion,
     matchedVersion: r.matchedVersion,
+    // Whether newer wording of the act exists (API 3.7.0).
+    ...Object.fromEntries(CONSOLIDATION_KEYS.map((k) => [k, r[k]])),
     // The act's in-force status today; absent when unknown.
     ...inForceFields(r),
     sourceUrl: sourceUrlOf(r.provenance),
   });
+  // With `wording: "current"` the API says null when the status is not known.
+  if (r.inForce === null && r.asOfResolved !== undefined) out.inForce = null;
+  return out;
 }
 
-export function shapeLegislation(res: LexResponse<Json>): Obj {
+export function shapeLegislation(res: LexResponse<Json>, wording?: string): Obj {
   const b = res.body;
   const results = Array.isArray(b.results) ? b.results.map(shapeLegislationHit) : [];
   const anyConsolidated = results.some((r) => r.consolidated === true
     || (isObj(r.asOfVersion) && r.asOfVersion.kind === 'consolidated'));
+  const current = wording === 'current';
   return compact({
     asOf: b.asOf,
     asOfSummary: b.asOfSummary,
+    // An API before 3.7.0 ignores `wording` and echoes no asOf: never let its hits pass for the current wording.
+    wordingNote: current && b.asOf === undefined && results.length
+      ? 'wording "current" was not applied: this LexAPI deployment does not support it on this search. The hits carry the indexed text, which may have been amended since; asOf with today\'s date (UTC) gives the version listed for today.'
+      : undefined,
     resultCount: results.length,
     results,
     hint: b.hint,
     citing: anyConsolidated
       ? 'Some hits are consolidated texts (consolidated: true, or asOfVersion.kind "consolidated"): they are documentation tools without legal force. The authentic act is baseCelex / baseAct.law_id as published in the Official Journal, together with the amending acts where relevant.'
       : undefined,
-    asOfCaveat: b.asOf ? asOfCaveat(results, String(b.asOf)) : undefined,
+    asOfCaveat: !b.asOf ? undefined : current ? currentHitsCaveat(results) : asOfCaveat(results, String(b.asOf)),
   });
 }
 
@@ -565,6 +595,17 @@ function asOfGroupOf(reason: string): AsOfGroup {
   return 'unavailable';
 }
 
+/** The unresolved hits by class, each as "law_id article_ref (reason)". */
+function unresolvedByGroup(results: Obj[]): Record<AsOfGroup, string[]> {
+  const groups: Record<AsOfGroup, string[]> = { notInForce: [], retryable: [], needsCredits: [], unavailable: [] };
+  for (const r of results) {
+    if (r.asOfResolved !== false) continue;
+    const reason = String(r.asOfReason ?? 'unknown');
+    groups[asOfGroupOf(reason)].push(`${String(r.law_id ?? '?')}${r.article_ref ? ` ${String(r.article_ref)}` : ''} (${reason})`);
+  }
+  return groups;
+}
+
 /**
  * One instruction per class of unresolved hit present. Every unresolved
  * hit carries the indexed text; what the model should do differs:
@@ -575,13 +616,7 @@ function asOfGroupOf(reason: string): AsOfGroup {
  *     the version for the date could not be read; don't quote it as of that date.
  */
 export function asOfCaveat(results: Obj[], asOf: string): Obj | undefined {
-  const groups: Record<AsOfGroup, string[]> = { notInForce: [], retryable: [], needsCredits: [], unavailable: [] };
-  for (const r of results) {
-    if (r.asOfResolved !== false) continue;
-    const reason = String(r.asOfReason ?? 'unknown');
-    const id = `${String(r.law_id ?? '?')}${r.article_ref ? ` ${String(r.article_ref)}` : ''} (${reason})`;
-    groups[asOfGroupOf(reason)].push(id);
-  }
+  const groups = unresolvedByGroup(results);
   const guidance: string[] = [];
   if (groups.notInForce.length) guidance.push(`notInForce: these acts were not in force on ${asOf} (not yet adopted / not yet in force / no longer in force) — that is the answer for them; their returned text is not the law on that date.`);
   if (groups.retryable.length) guidance.push('retryable: the version for that date could not be fetched in this call (busy, time or fetch limits) — call again shortly, or with a smaller limit.');
@@ -640,6 +675,55 @@ export function asOfLookupCaveat(reason: string, asOf: string, versionEstablishe
     group,
     meaning: Object.hasOwn(AS_OF_LOOKUP_MEANING, reason) ? AS_OF_LOOKUP_MEANING[reason] : undefined,
     guidance: guidance[group],
+  });
+}
+
+// What a reason means on a document read, where it differs from the lookup.
+const CURRENT_WORDING_MEANING: Record<string, string> = {
+  version_list_unavailable: 'The list of versions, or of the acts amending the act, could not be read in full, or it lacks a version that is known to exist.',
+  version_not_listed: 'LexAPI knows of a newer version than the Publications Office lists, so which one is current is not established (asOfNote names it).',
+  repealed_wording_not_established: 'The newest version of the act is a repeal notice without articles (repealNotice), and the version before it is not established as the last wording. inForce says whether the act is still in force; it can be, in part.',
+  part_not_resolvable: 'articleId does not name a whole article of the version. Send art_5, 5 or Article 5, not a paragraph or an annex.',
+};
+
+// The same on a search hit, where it differs from a document read.
+const CURRENT_HIT_MEANING: Record<string, string> = {
+  part_not_resolvable: 'The hit is an annex, recitals or another part that is not an article; such a part has text only when the indexed text already is the current version.',
+  article_unknown: 'The hit names no article.',
+  version_not_listed: 'The Publications Office does not list the act, or not the newer version LexAPI knows of (asOfNote says which), so which version is current is not established.',
+};
+
+/** The caveat of a search with `wording: "current"`: its unresolved hits carry no text. */
+function currentHitsCaveat(results: Obj[]): Obj | undefined {
+  const groups = unresolvedByGroup(results);
+  if (!Object.values(groups).some((g) => g.length)) return undefined;
+  const reasons = new Set(results.filter((r) => r.asOfResolved === false).map((r) => String(r.asOfReason ?? 'unknown')));
+  const table = { ...AS_OF_LOOKUP_MEANING, ...CURRENT_WORDING_MEANING, ...CURRENT_HIT_MEANING };
+  return compact({
+    note: 'Unresolved hits carry no text: it is not established as the current wording. asOfVersion, when present, is the version listed for today; latestConsolidated or newestConsolidated is the newest version known, which may lack a later amendment. lex_get_document reads either by its CELEX.',
+    ...Object.fromEntries(Object.entries(groups).filter(([, v]) => v.length)),
+    meaning: Object.fromEntries([...reasons].filter((r) => Object.hasOwn(table, r)).map((r) => [r, table[r]])),
+    guidance: [
+      groups.retryable.length ? 'retryable: calling again shortly, or with a smaller limit, may resolve these.' : '',
+      groups.needsCredits.length ? 'needsCredits: the credit pool could not cover fetching the text.' : '',
+    ].filter(Boolean),
+  });
+}
+
+/** The caveat of a document asked for with `wording: "current"` whose text is not established. */
+function currentWordingCaveat(doc: Obj): Obj {
+  const reason = str(doc.asOfReason) ?? 'unknown';
+  // The one reason that may or may not pass by itself: the API says which.
+  const passes = reason === 'repealed_wording_not_established' && isObj(doc.textAvailability) && doc.textAvailability.retryable === true;
+  const { meaning } = asOfLookupCaveat(reason, 'today', false);
+  const { group, guidance } = asOfLookupCaveat(passes ? 'version_list_unavailable' : reason, str(doc.asOf) ?? 'today', isObj(doc.asOfVersion));
+  return compact({
+    note: isObj(doc.asOfVersion)
+      ? 'What was asked for is not established as the current wording. asOfVersion is the version listed for today.'
+      : 'No text is returned: it is not established as the current wording. latestConsolidated or newestConsolidated, when present, is the newest version known; reading it by its CELEX gives that version, which may lack a later amendment.',
+    group,
+    meaning: Object.hasOwn(CURRENT_WORDING_MEANING, reason) ? CURRENT_WORDING_MEANING[reason] : meaning,
+    guidance,
   });
 }
 
