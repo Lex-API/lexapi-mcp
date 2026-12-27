@@ -44,6 +44,9 @@ export class LexAPIError extends Error {
   }
 }
 
+/** lex_export: counting the matching rows ran out of time, before any row was returned. */
+export class ExportCountTimeoutError extends LexAPIError {}
+
 /** Raised for network failures / timeouts before any HTTP status arrived. */
 export class LexAPITransportError extends Error {
   constructor(
@@ -268,8 +271,8 @@ function upstreamError(head: string, wait: number | undefined): string {
 }
 
 /** An upstream timeout: a 504, or a 503 TIMEOUT. */
-function upstreamTimeout(head: string): string {
-  return `${head} The upstream fetch timed out. Retry-safe — retry once, or narrow the request (fewer pages, a smaller limit). Failed searches are refunded.`;
+function upstreamTimeout(head: string, wait: number | undefined): string {
+  return `${head} The upstream fetch timed out. Retry-safe — retry once, or narrow the request (fewer pages, a smaller limit). Failed searches are refunded.${wait !== undefined ? ` ${namedWait(wait)}` : ''}`;
 }
 
 /** Candidate versions listed in a boundary_unknown 404. */
@@ -343,6 +346,10 @@ export function describeError(err: unknown): string {
   const d = (err.details && typeof err.details === 'object' && !Array.isArray(err.details))
     ? err.details as Record<string, unknown>
     : undefined;
+
+  if (err instanceof ExportCountTimeoutError) {
+    return `${head} The 1-credit admission of the export is kept. Not retryable unchanged: narrow the filters (e.g. a shorter dateFrom/dateTo or changedSince window); a smaller limit does not help.`;
+  }
 
   switch (err.status) {
     case 400:
@@ -436,7 +443,7 @@ export function describeError(err: unknown): string {
       if (err.code === 'TIMEOUT' && d?.partialReason === 'TIMEOUT') {
         return `${head} The lookup ran out of its server-side time budget; nothing was charged. Narrow it with jurisdictions, or retry later.`;
       }
-      if (err.code === 'TIMEOUT') return upstreamTimeout(head);
+      if (err.code === 'TIMEOUT') return upstreamTimeout(head, err.retryAfterSeconds);
       if (err.code === 'UPSTREAM_ERROR') return upstreamError(head, err.retryAfterSeconds);
       return serverError(head, err.retryAfterSeconds);
     case 422:
@@ -486,7 +493,7 @@ export function describeError(err: unknown): string {
     case 502:
       return upstreamError(head, err.retryAfterSeconds);
     case 504:
-      return upstreamTimeout(head);
+      return upstreamTimeout(head, err.retryAfterSeconds);
     default:
       if (err.status >= 500) return serverError(head, err.retryAfterSeconds);
       return `${head}${detailsLine(err.details)}`;

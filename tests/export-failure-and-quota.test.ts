@@ -62,6 +62,27 @@ describe('lex_export failure endings', () => {
   });
 });
 
+describe('lex_export count timeout', () => {
+  const run = async (reply: Parameters<typeof clientWith>[0]) => {
+    const { client, calls } = clientWith(reply);
+    const result = await runTool(exportTool, z.object(exportTool.inputSchema).parse({}), client);
+    return { result, calls, text: text(result) };
+  };
+
+  it.each([504, 503])('%i: says to narrow the filters, not to retry, and is not retried', async (status) => {
+    const r = await run(() => ({ status, body: { success: false, error: { code: 'TIMEOUT', message: 'Counting the matching rows took too long — narrow the filters.' } } }));
+    expect(r.result.isError).toBe(true);
+    expect(r.calls).toHaveLength(1);
+    expect(r.text).toBe(`LexAPI error ${status} (TIMEOUT): Counting the matching rows took too long — narrow the filters. The 1-credit admission of the export is kept. Not retryable unchanged: narrow the filters (e.g. a shorter dateFrom/dateTo or changedSince window); a smaller limit does not help.`);
+    expect(r.text).not.toMatch(/retry once|refunded/i);
+  });
+
+  it('a 504 without the code, or a TIMEOUT with Retry-After, keeps the general text', async () => {
+    expect((await run(() => ({ status: 504, raw: '<html></html>' }))).text).toMatch(/upstream fetch timed out/);
+    expect((await run(() => ({ status: 503, headers: { 'retry-after': '10' }, body: { success: false, error: { code: 'TIMEOUT', message: 'x' } } }))).text).toMatch(/upstream fetch timed out.*wait of 10 s/);
+  });
+});
+
 const QUOTA_BODY = {
   success: false,
   code: 'QUOTA_EXHAUSTED',

@@ -96,7 +96,10 @@ describe('describeError — actionable messages', () => {
 describe('503 for a source that did not answer', () => {
   it('reads like the 504 and 502 with the same code', () => {
     const text = (status: number, code: string, wait?: number) => describeError(new LexAPIError(status, code, 'x', undefined, wait)).replace(/error \d+/, 'error');
-    expect(text(503, 'TIMEOUT', 10)).toBe(text(504, 'TIMEOUT'));
+    expect(text(503, 'TIMEOUT')).toBe(text(504, 'TIMEOUT'));
+    expect(text(503, 'TIMEOUT')).toBe('LexAPI error (TIMEOUT): x. The upstream fetch timed out. Retry-safe — retry once, or narrow the request (fewer pages, a smaller limit). Failed searches are refunded.');
+    expect(text(503, 'TIMEOUT', 10)).toBe(`${text(503, 'TIMEOUT')} The API names a wait of 10 s; a retry before it has passed is likely to get the same error.`);
+    expect(text(503, 'TIMEOUT', 10)).toBe(text(504, 'TIMEOUT', 10));
     expect(text(503, 'TIMEOUT')).not.toMatch(/jurisdictions/);
     expect(text(503, 'UPSTREAM_ERROR', 10)).toBe(text(502, 'UPSTREAM_ERROR', 10));
     expect(text(503, 'UPSTREAM_ERROR')).toBe(text(502, 'UPSTREAM_ERROR'));
