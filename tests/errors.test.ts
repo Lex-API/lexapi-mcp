@@ -105,6 +105,13 @@ describe('503 for a source that did not answer', () => {
     expect(text(503, 'UPSTREAM_ERROR')).toBe(text(502, 'UPSTREAM_ERROR'));
   });
 
+  it('a counterparts TIMEOUT names the wait when there is one', () => {
+    const text = (wait?: number) => describeError(new LexAPIError(503, 'TIMEOUT', 'x', { partialReason: 'TIMEOUT' }, wait));
+    const plain = 'LexAPI error 503 (TIMEOUT): x. The lookup ran out of its server-side time budget; nothing was charged. Narrow it with jurisdictions, or retry later.';
+    expect(text()).toBe(plain);
+    expect(text(10)).toBe(`${plain} The API names a wait of 10 s; a retry before it has passed is likely to get the same error.`);
+  });
+
   it('a 503 without one of these codes is a server error', () => {
     expect(describeError(new LexAPIError(503, 'HTTP_503', 'HTTP 503', undefined, 5))).toMatch(/LexAPI had a server error/);
   });

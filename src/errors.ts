@@ -441,7 +441,7 @@ export function describeError(err: unknown): string {
       }
       // Only lex_counterparts past its server-side budget carries this partialReason.
       if (err.code === 'TIMEOUT' && d?.partialReason === 'TIMEOUT') {
-        return `${head} The lookup ran out of its server-side time budget; nothing was charged. Narrow it with jurisdictions, or retry later.`;
+        return `${head} The lookup ran out of its server-side time budget; nothing was charged. Narrow it with jurisdictions, or retry later.${err.retryAfterSeconds !== undefined ? ` ${namedWait(err.retryAfterSeconds)}` : ''}`;
       }
       if (err.code === 'TIMEOUT') return upstreamTimeout(head, err.retryAfterSeconds);
       if (err.code === 'UPSTREAM_ERROR') return upstreamError(head, err.retryAfterSeconds);
