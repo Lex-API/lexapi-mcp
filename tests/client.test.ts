@@ -299,6 +299,28 @@ describe('LexAPIClient retries', () => {
     expect(b.calls).toHaveLength(1);
   });
 
+  it.each([
+    ['typed', { success: false, error: { code: 'TIMEOUT', message: 'timed out' } }],
+    ['legacy', { success: false, code: 'TIMEOUT', error: 'Request timeout', message: 'timed out' }],
+  ])('never retries a TIMEOUT, as 504 or as 503 with Retry-After (%s body)', async (_shape, body) => {
+    for (const status of [504, 503]) {
+      const { client, calls, sleeps } = clientWith(() => ({ status, body, headers: { 'retry-after': '10' } }));
+      await expect(client.getDocument({})).rejects.toMatchObject({ status, code: 'TIMEOUT', retryAfterSeconds: 10 });
+      expect(calls).toHaveLength(1);
+      expect(sleeps).toEqual([]);
+    }
+  });
+
+  it('retries an UPSTREAM_ERROR once after its Retry-After, as 502 or as 503', async () => {
+    for (const status of [502, 503]) {
+      const body = { success: false, error: { code: 'UPSTREAM_ERROR', message: 'x' } };
+      const { client, calls, sleeps } = clientWith(() => ({ status, body, headers: { 'retry-after': '10' } }));
+      await expect(client.getDocument({})).rejects.toMatchObject({ status, code: 'UPSTREAM_ERROR' });
+      expect(calls).toHaveLength(2);
+      expect(sleeps).toEqual([10_000]);
+    }
+  });
+
   it('never retries 402 or 400', async () => {
     const { client, calls } = clientWith(() => ({ status: 402, body: { success: false, error: { code: 'CREDITS_EXHAUSTED', message: 'Credit pool exhausted' } } }));
     await expect(client.semanticCaseLaw({ query: 'x' })).rejects.toMatchObject({ status: 402, code: 'CREDITS_EXHAUSTED' });

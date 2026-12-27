@@ -542,6 +542,9 @@ describe('lex_check_citation', () => {
   it('partial: resolved, then the read failed upstream or was rate limited', async () => {
     for (const [reply, reason] of [
       [{ status: 504, body: { success: false, error: { code: 'TIMEOUT', message: 'Upstream EUR-Lex fetch timed out' } } }, 'timeout'],
+      [{ status: 503, headers: { 'retry-after': '10' }, body: { success: false, error: { code: 'TIMEOUT', message: 'Upstream EUR-Lex fetch timed out' } } }, 'timeout'],
+      [{ status: 502, body: { success: false, error: { code: 'UPSTREAM_ERROR', message: 'x' } } }, 'upstream_error'],
+      [{ status: 503, headers: { 'retry-after': '10' }, body: { success: false, error: { code: 'UPSTREAM_ERROR', message: 'x' } } }, 'upstream_error'],
       [rateLimited(), 'rate_limited'],
     ] as const) {
       const { data } = await call('lex_check_citation', { identifier: 'ECLI:EU:C:2020:559' }, (c) => (
@@ -1200,6 +1203,7 @@ describe('lex_act_history', () => {
   it('existence that was not confirmed is said: a failed, unreadable or mismatched metadata answer', async () => {
     const replies: Array<[Reply, string]> = [
       [{ status: 504, body: { success: false, error: { code: 'TIMEOUT', message: 'timed out' } } }, 'timeout'],
+      [{ status: 503, headers: { 'retry-after': '10' }, body: { success: false, error: { code: 'TIMEOUT', message: 'timed out' } } }, 'timeout'],
       [{ status: 404, raw: '<html>404</html>', headers: { 'content-type': 'text/html' } }, 'unconfirmed_not_found'],
       [{ body: { success: true } }, 'unreadable_response'],
       [{ body: metadata({ celex: '32016R0680', celexNumber: '32016R0680', title: 'Another act' }) }, 'different_document'],

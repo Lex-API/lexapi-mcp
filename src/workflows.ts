@@ -92,7 +92,7 @@ function failureOf(err: unknown): Failure {
             : err.status === 410 ? 'withdrawn'
               : err.status === 409 && err.code === 'NATIONAL_SEMANTIC_NOT_ENABLED' ? 'semantic_not_enabled'
                 : err.status === 422 || d.partialReason === 'SEARCH_INCOMPLETE' ? 'search_incomplete'
-                  : err.status === 504 ? 'timeout'
+                  : err.code === 'TIMEOUT' || err.status === 504 ? 'timeout'
                     : err.status >= 500 ? 'upstream_error'
                       : 'rejected';
   return compact({

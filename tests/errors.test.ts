@@ -93,6 +93,20 @@ describe('describeError — actionable messages', () => {
   });
 });
 
+describe('503 for a source that did not answer', () => {
+  it('reads like the 504 and 502 with the same code', () => {
+    const text = (status: number, code: string, wait?: number) => describeError(new LexAPIError(status, code, 'x', undefined, wait)).replace(/error \d+/, 'error');
+    expect(text(503, 'TIMEOUT', 10)).toBe(text(504, 'TIMEOUT'));
+    expect(text(503, 'TIMEOUT')).not.toMatch(/jurisdictions/);
+    expect(text(503, 'UPSTREAM_ERROR', 10)).toBe(text(502, 'UPSTREAM_ERROR', 10));
+    expect(text(503, 'UPSTREAM_ERROR')).toBe(text(502, 'UPSTREAM_ERROR'));
+  });
+
+  it('a 503 without one of these codes is a server error', () => {
+    expect(describeError(new LexAPIError(503, 'HTTP_503', 'HTTP 503', undefined, 5))).toMatch(/LexAPI had a server error/);
+  });
+});
+
 describe('403 PAYMENT_PAST_DUE', () => {
   // The test client's API base is https://api.example.test/api/v1.
   const BILLING = 'https://api.example.test/dashboard#billing';

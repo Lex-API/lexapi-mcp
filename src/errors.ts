@@ -260,6 +260,18 @@ function serverError(head: string, wait: number | undefined): string {
     : `${head} LexAPI had a server error; server failures are refunded. Retry once; if it persists, status is at https://lex-api.com/status.`;
 }
 
+/** An upstream error: a 502, or a 503 UPSTREAM_ERROR. */
+function upstreamError(head: string, wait: number | undefined): string {
+  return wait !== undefined
+    ? `${head} An upstream service (EUR-Lex or the semantic index) returned an error; failed calls are refunded. ${namedWait(wait)}`
+    : `${head} An upstream service (EUR-Lex or the semantic index) returned an error. Retry later; failed calls are refunded.`;
+}
+
+/** An upstream timeout: a 504, or a 503 TIMEOUT. */
+function upstreamTimeout(head: string): string {
+  return `${head} The upstream fetch timed out. Retry-safe — retry once, or narrow the request (fewer pages, a smaller limit). Failed searches are refunded.`;
+}
+
 /** Candidate versions listed in a boundary_unknown 404. */
 const MAX_CANDIDATES = 10;
 
@@ -420,10 +432,12 @@ export function describeError(err: unknown): string {
         }
         return `${head} ${jur}'s national semantic index is temporarily unavailable; nothing was charged. Retry later, with backoff.`;
       }
-      // lex_counterparts past its server-side budget (legacy shape, refunded).
-      if (err.code === 'TIMEOUT') {
+      // Only lex_counterparts past its server-side budget carries this partialReason.
+      if (err.code === 'TIMEOUT' && d?.partialReason === 'TIMEOUT') {
         return `${head} The lookup ran out of its server-side time budget; nothing was charged. Narrow it with jurisdictions, or retry later.`;
       }
+      if (err.code === 'TIMEOUT') return upstreamTimeout(head);
+      if (err.code === 'UPSTREAM_ERROR') return upstreamError(head, err.retryAfterSeconds);
       return serverError(head, err.retryAfterSeconds);
     case 422:
       // The national index cannot search this slice completely and had
@@ -470,11 +484,9 @@ export function describeError(err: unknown): string {
       return `${head} Gone. Not retryable; nothing was charged.`;
     }
     case 502:
-      return err.retryAfterSeconds !== undefined
-        ? `${head} An upstream service (EUR-Lex or the semantic index) returned an error; failed calls are refunded. ${namedWait(err.retryAfterSeconds)}`
-        : `${head} An upstream service (EUR-Lex or the semantic index) returned an error. Retry later; failed calls are refunded.`;
+      return upstreamError(head, err.retryAfterSeconds);
     case 504:
-      return `${head} The upstream fetch timed out. Retry-safe — retry once, or narrow the request (fewer pages, a smaller limit). Failed searches are refunded.`;
+      return upstreamTimeout(head);
     default:
       if (err.status >= 500) return serverError(head, err.retryAfterSeconds);
       return `${head}${detailsLine(err.details)}`;
