@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { ENDPOINT_NOT_AVAILABLE, isUnknownEndpoint, LexAPIError } from './errors.js';
+import { ENDPOINT_NOT_AVAILABLE, ExportCountTimeoutError, isUnknownEndpoint, LexAPIError } from './errors.js';
 import { SCOPE_READ, SCOPE_WEBHOOKS, type ToolScope } from './oauth/scope.js';
 import { webhookUrlProblem } from './webhookUrl.js';
 import { actHistory, checkCitation, isNationalId, NATIONAL_ID_RE, research, routeMissing, SLASH_CELEX_RE } from './workflows.js';
@@ -299,6 +299,14 @@ function explain402(why: string) {
     }
     throw err;
   };
+}
+
+/** For `.catch()` on the export route: its only TIMEOUT is the count of the matching rows, sent without Retry-After. */
+function exportCountTimeout(err: unknown): never {
+  if (err instanceof LexAPIError && err.code === 'TIMEOUT' && err.retryAfterSeconds === undefined) {
+    throw new ExportCountTimeoutError(err.status, err.code, err.message, err.details);
+  }
+  throw err;
 }
 
 /**
@@ -1290,7 +1298,7 @@ export const tools: ToolDef[] = [
         includeContent: a.includeContent ? 'true' : 'false',
         includeStubs: a.includeStubs ? 'true' : undefined,
         limit: a.limit,
-      }).catch(explain402('lex_export is admitted for 1 credit and then reserves 1 credit per matching row, up to limit, before any row is returned; once the rows have been counted the 1-credit admission is kept. A smaller limit needs fewer credits.'));
+      }).catch(exportCountTimeout).catch(explain402('lex_export is admitted for 1 credit and then reserves 1 credit per matching row, up to limit, before any row is returned; once the rows have been counted the 1-credit admission is kept. A smaller limit needs fewer credits.'));
       const lines = Array.isArray(res.body.lines) ? res.body.lines : [];
       let meta: unknown;
       let done: unknown;

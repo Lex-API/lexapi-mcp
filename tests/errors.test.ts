@@ -93,6 +93,30 @@ describe('describeError — actionable messages', () => {
   });
 });
 
+describe('503 for a source that did not answer', () => {
+  it('reads like the 504 and 502 with the same code', () => {
+    const text = (status: number, code: string, wait?: number) => describeError(new LexAPIError(status, code, 'x', undefined, wait)).replace(/error \d+/, 'error');
+    expect(text(503, 'TIMEOUT')).toBe(text(504, 'TIMEOUT'));
+    expect(text(503, 'TIMEOUT')).toBe('LexAPI error (TIMEOUT): x. The upstream fetch timed out. Retry-safe — retry once, or narrow the request (fewer pages, a smaller limit). Failed searches are refunded.');
+    expect(text(503, 'TIMEOUT', 10)).toBe(`${text(503, 'TIMEOUT')} The API names a wait of 10 s; a retry before it has passed is likely to get the same error.`);
+    expect(text(503, 'TIMEOUT', 10)).toBe(text(504, 'TIMEOUT', 10));
+    expect(text(503, 'TIMEOUT')).not.toMatch(/jurisdictions/);
+    expect(text(503, 'UPSTREAM_ERROR', 10)).toBe(text(502, 'UPSTREAM_ERROR', 10));
+    expect(text(503, 'UPSTREAM_ERROR')).toBe(text(502, 'UPSTREAM_ERROR'));
+  });
+
+  it('a counterparts TIMEOUT names the wait when there is one', () => {
+    const text = (wait?: number) => describeError(new LexAPIError(503, 'TIMEOUT', 'x', { partialReason: 'TIMEOUT' }, wait));
+    const plain = 'LexAPI error 503 (TIMEOUT): x. The lookup ran out of its server-side time budget; nothing was charged. Narrow it with jurisdictions, or retry later.';
+    expect(text()).toBe(plain);
+    expect(text(10)).toBe(`${plain} The API names a wait of 10 s; a retry before it has passed is likely to get the same error.`);
+  });
+
+  it('a 503 without one of these codes is a server error', () => {
+    expect(describeError(new LexAPIError(503, 'HTTP_503', 'HTTP 503', undefined, 5))).toMatch(/LexAPI had a server error/);
+  });
+});
+
 describe('403 PAYMENT_PAST_DUE', () => {
   // The test client's API base is https://api.example.test/api/v1.
   const BILLING = 'https://api.example.test/dashboard#billing';

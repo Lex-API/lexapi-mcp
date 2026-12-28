@@ -44,6 +44,9 @@ export class LexAPIError extends Error {
   }
 }
 
+/** lex_export: counting the matching rows ran out of time, before any row was returned. */
+export class ExportCountTimeoutError extends LexAPIError {}
+
 /** Raised for network failures / timeouts before any HTTP status arrived. */
 export class LexAPITransportError extends Error {
   constructor(
@@ -260,6 +263,18 @@ function serverError(head: string, wait: number | undefined): string {
     : `${head} LexAPI had a server error; server failures are refunded. Retry once; if it persists, status is at https://lex-api.com/status.`;
 }
 
+/** An upstream error: a 502, or a 503 UPSTREAM_ERROR. */
+function upstreamError(head: string, wait: number | undefined): string {
+  return wait !== undefined
+    ? `${head} An upstream service (EUR-Lex or the semantic index) returned an error; failed calls are refunded. ${namedWait(wait)}`
+    : `${head} An upstream service (EUR-Lex or the semantic index) returned an error. Retry later; failed calls are refunded.`;
+}
+
+/** An upstream timeout: a 504, or a 503 TIMEOUT. */
+function upstreamTimeout(head: string, wait: number | undefined): string {
+  return `${head} The upstream fetch timed out. Retry-safe — retry once, or narrow the request (fewer pages, a smaller limit). Failed searches are refunded.${wait !== undefined ? ` ${namedWait(wait)}` : ''}`;
+}
+
 /** Candidate versions listed in a boundary_unknown 404. */
 const MAX_CANDIDATES = 10;
 
@@ -331,6 +346,10 @@ export function describeError(err: unknown): string {
   const d = (err.details && typeof err.details === 'object' && !Array.isArray(err.details))
     ? err.details as Record<string, unknown>
     : undefined;
+
+  if (err instanceof ExportCountTimeoutError) {
+    return `${head} The 1-credit admission of the export is kept. Not retryable unchanged: narrow the filters (e.g. a shorter dateFrom/dateTo or changedSince window); a smaller limit does not help.`;
+  }
 
   switch (err.status) {
     case 400:
@@ -420,10 +439,12 @@ export function describeError(err: unknown): string {
         }
         return `${head} ${jur}'s national semantic index is temporarily unavailable; nothing was charged. Retry later, with backoff.`;
       }
-      // lex_counterparts past its server-side budget (legacy shape, refunded).
-      if (err.code === 'TIMEOUT') {
-        return `${head} The lookup ran out of its server-side time budget; nothing was charged. Narrow it with jurisdictions, or retry later.`;
+      // Only lex_counterparts past its server-side budget carries this partialReason.
+      if (err.code === 'TIMEOUT' && d?.partialReason === 'TIMEOUT') {
+        return `${head} The lookup ran out of its server-side time budget; nothing was charged. Narrow it with jurisdictions, or retry later.${err.retryAfterSeconds !== undefined ? ` ${namedWait(err.retryAfterSeconds)}` : ''}`;
       }
+      if (err.code === 'TIMEOUT') return upstreamTimeout(head, err.retryAfterSeconds);
+      if (err.code === 'UPSTREAM_ERROR') return upstreamError(head, err.retryAfterSeconds);
       return serverError(head, err.retryAfterSeconds);
     case 422:
       // The national index cannot search this slice completely and had
@@ -470,11 +491,9 @@ export function describeError(err: unknown): string {
       return `${head} Gone. Not retryable; nothing was charged.`;
     }
     case 502:
-      return err.retryAfterSeconds !== undefined
-        ? `${head} An upstream service (EUR-Lex or the semantic index) returned an error; failed calls are refunded. ${namedWait(err.retryAfterSeconds)}`
-        : `${head} An upstream service (EUR-Lex or the semantic index) returned an error. Retry later; failed calls are refunded.`;
+      return upstreamError(head, err.retryAfterSeconds);
     case 504:
-      return `${head} The upstream fetch timed out. Retry-safe — retry once, or narrow the request (fewer pages, a smaller limit). Failed searches are refunded.`;
+      return upstreamTimeout(head, err.retryAfterSeconds);
     default:
       if (err.status >= 500) return serverError(head, err.retryAfterSeconds);
       return `${head}${detailsLine(err.details)}`;

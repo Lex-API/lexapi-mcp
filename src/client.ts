@@ -400,8 +400,8 @@ export class LexAPIClient {
         // 504 is NOT retried: it already means a 90 s upstream budget ran out.
         // Nor is a 503 TIMEOUT: a server-side time budget ran out, and the
         // same request would run out of it again.
-        // A Retry-After on these (a document 502 names the cooldown before
-        // LexAPI asks the source again; an earlier retry gets the same 502)
+        // A Retry-After on these (a document 502 or 503 names the cooldown before
+        // LexAPI asks the source again; an earlier retry gets the same error)
         // replaces the backoff. A wait longer than MAX_RETRY_AFTER_SLEEP_S,
         // or one that would leave too little of the deadline, is not slept
         // on: the error is returned with the wait in it.
@@ -623,12 +623,14 @@ async function incompleteSearch(res: Response): Promise<{ retryAfter?: number } 
   }
 }
 
+/** Peeks a 503 body for the TIMEOUT code: at the top level or in `error`. */
 async function isServerTimeout(res: Response): Promise<boolean> {
   try {
     const j = safeJson(await res.clone().text());
     if (!j || typeof j !== 'object') return false;
     const o = j as Record<string, unknown>;
-    return o.code === 'TIMEOUT' || o.partialReason === 'TIMEOUT';
+    const e = o.error && typeof o.error === 'object' ? o.error as Record<string, unknown> : {};
+    return o.code === 'TIMEOUT' || e.code === 'TIMEOUT' || o.partialReason === 'TIMEOUT';
   } catch {
     return false;
   }

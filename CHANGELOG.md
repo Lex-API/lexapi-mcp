@@ -2,6 +2,13 @@
 
 All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.org); while the package is 0.x, a minor bump can change behaviour.
 
+## 0.7.1 — 2026-12-28
+
+### Fixed
+- A `503` with the code `TIMEOUT` or `UPSTREAM_ERROR` is treated like the `504` and `502` with that code: same error text, same `reason` in the workflow tools, and a `TIMEOUT` is not retried automatically. The advice to narrow with `jurisdictions` is given only for `lex_counterparts`.
+- The text of a `TIMEOUT` names the wait when the API sends `Retry-After`.
+- `lex_export`: when counting the matching rows times out, the error says to narrow the filters and that the 1-credit admission is kept.
+
 ## 0.7.0 — 2026-12-23
 
 ### Added
