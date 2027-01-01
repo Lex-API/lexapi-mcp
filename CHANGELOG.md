@@ -2,7 +2,7 @@
 
 All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.org); while the package is 0.x, a minor bump can change behaviour.
 
-## Unreleased
+## 0.8.0 — 2027-01-02
 
 ### Added
 - `repeal` (which act repeals this one) and `corrigenda` (correction notices for the text) on documents and metadata, and `repeal` on `lex_semantic_legislation` hits (LexAPI API 4.1.0 or later). `lex_check_citation` and `lex_act_history` pass them on. An act can have `repeal` and `inForce: true`.
