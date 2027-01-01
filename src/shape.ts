@@ -106,10 +106,14 @@ export function consolidatedLabel(celex: unknown): Obj | undefined {
 // four fields are absent when the status is unknown; nothing is derived here.
 export const IN_FORCE_KEYS = ['inForce', 'notInForceReason', 'endOfValidity', 'entryIntoForce'] as const;
 
-/** The in-force fields an API object carries, as they are ({} when it has none). */
+// Which act repeals it, and the correction notices for the text (API 4.1.0).
+// An act can have `repeal` and `inForce: true`.
+const NOTE_KEYS = ['repeal', 'corrigenda'] as const;
+
+/** The in-force and repeal fields an API object carries, as they are ({} when it has none). */
 export function inForceFields(o: Obj): Obj {
   const out: Obj = {};
-  for (const k of IN_FORCE_KEYS) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
+  for (const k of [...IN_FORCE_KEYS, 'repeal']) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
   return out;
 }
 
@@ -133,6 +137,7 @@ const META_KEYS = [
   ...WORDING_KEYS,
   ...CONSOLIDATION_KEYS,
   ...IN_FORCE_KEYS,
+  ...NOTE_KEYS,
 ] as const;
 
 export function shapeMetadata(doc: Obj, headers: LexResponse['headers'] = {}): Obj {

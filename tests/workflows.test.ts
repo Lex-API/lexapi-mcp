@@ -141,6 +141,17 @@ describe('the in-force label on the other tools (API 2.19.0)', () => {
     for (const k of ['inForce', 'notInForceReason', 'endOfValidity', 'entryIntoForce']) expect(k in plain.data, k).toBe(false);
   });
 
+  it('passes on which act repeals it and the correction notices (API 4.1.0)', async () => {
+    const notes = { repeal: { repealedBy: ['32024L2853'], scope: 'whole', lastDay: '2026-12-08' }, corrigenda: [{ celex: '31985L0374R(01)', date: '1988-11-12' }] };
+    const body = metadata({ celex: '31985L0374', celexNumber: '31985L0374', inForce: true, ...notes });
+    expect((await call('lex_get_metadata', { celexNumber: '31985L0374' }, () => ({ body }))).data).toMatchObject({ inForce: true, ...notes });
+    expect((await call('lex_check_citation', { identifier: '31985L0374' }, () => ({ body }))).data).toMatchObject({ inForce: true, ...notes });
+    const hits = await call('lex_semantic_legislation', { query: 'defective products' }, () => ({
+      body: { success: true, results: [{ law_id: '31985L0374', article_ref: 'art_1', score: 0.9, inForce: true, repeal: notes.repeal }] },
+    }));
+    expect(hits.data.results[0].repeal).toEqual(notes.repeal);
+  });
+
   it('is passed through on semantic legislation hits', async () => {
     const { data } = await call('lex_semantic_legislation', { query: 'data protection' }, () => ({
       body: { success: true, results: [{ law_id: '31995L0046', article_ref: 'art_1', score: 0.9, ...label }, { law_id: '32016R0679', article_ref: 'art_1', score: 0.8 }] },
