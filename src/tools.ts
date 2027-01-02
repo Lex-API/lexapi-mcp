@@ -278,8 +278,6 @@ export interface ToolDef {
   /** The description shown to an OAuth connection without lex:read, when `description` names a read tool. */
   withoutReadDescription?: string;
   inputSchema: z.ZodRawShape;
-  /** Parameters outside inputSchema are a validation error (otherwise they are dropped). */
-  strict?: boolean;
   annotations: ToolAnnotations;
   /** Not read-only (webhooks, citation extraction). Hidden when LEXAPI_MCP_READ_ONLY is set. */
   write?: boolean;
@@ -709,7 +707,6 @@ export const tools: ToolDef[] = [
       provision: z.string().trim().min(1).max(40).optional().describe('One whole article ("art_5", "5", "6a"), an annex by the numeral or letter in its heading ("anx_III"), or recitals ("rct_26", "rct_26-28"; at most 50). Paragraphs and points are not addressable. Omitted: the version only.'),
       language: lang('Language of the text (default en).').optional(),
     },
-    strict: true,
     annotations: READ,
     handler: async (a, client) => {
       const res = await client.legislationAsOf(compact({
@@ -1537,9 +1534,13 @@ export interface SelectToolsOptions {
   scopes?: ReadonlySet<ToolScope>;
 }
 
-/** The schema a tool's arguments are validated with. */
+/**
+ * The schema a tool's arguments are validated with. A parameter it does not
+ * have is an error: dropped in silence, a filter in the wrong place (date_to
+ * outside `filters`) looked as if it had been applied.
+ */
 export function inputSchemaOf(tool: ToolDef) {
-  return tool.strict ? z.strictObject(tool.inputSchema) : z.object(tool.inputSchema);
+  return z.strictObject(tool.inputSchema);
 }
 
 export function selectTools(opts: SelectToolsOptions = {}): ToolDef[] {

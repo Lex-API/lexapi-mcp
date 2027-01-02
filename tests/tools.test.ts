@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { runTool, SERVER_INSTRUCTIONS } from '../src/server.js';
-import { selectTools, tools, type ToolDef } from '../src/tools.js';
+import { inputSchemaOf, selectTools, tools, type ToolDef } from '../src/tools.js';
 import { clientWith, fakeDocument, parseText } from './helpers.js';
 
 const byName = Object.fromEntries(tools.map((t) => [t.name, t])) as Record<string, ToolDef>;
@@ -89,7 +89,7 @@ describe('tool catalogue', () => {
 });
 
 describe('input validation', () => {
-  const ok = (name: string, args: unknown) => z.object(byName[name].inputSchema).safeParse(args).success;
+  const ok = (name: string, args: unknown) => inputSchemaOf(byName[name]).safeParse(args).success;
 
   it('accepts consolidated, corrigendum and lower-case CELEX numbers (v0.2 rejected the first two)', () => {
     expect(ok('lex_get_document', { celexNumber: '02016R0679-20180524' })).toBe(true);
@@ -126,6 +126,11 @@ describe('input validation', () => {
     expect(ok('lex_semantic_case_law', { query: 'data transfers', filters: { dateFrom: '2020-01-01' } })).toBe(false);
     expect(ok('lex_semantic_legislation', { query: 'own funds', filters: { language: 'de' } })).toBe(true);
     expect(ok('lex_semantic_legislation', { query: 'own funds', filters: { documentType: 'regulation' } })).toBe(false);
+  });
+
+  it('a parameter no tool has is an error at the top level too', () => {
+    expect(ok('lex_semantic_case_law', { query: 'data transfers', date_to: '2024-12-31' })).toBe(false);
+    for (const t of tools) expect(inputSchemaOf(t).safeParse({ notAParameter: 1 }).error?.issues.map((i) => i.code), t.name).toContain('unrecognized_keys');
   });
 
   it('every parameter has a description', () => {

@@ -64,7 +64,7 @@ function registerTool(server: McpServer, tool: ToolDef, client: LexAPIClient): v
     {
       title: tool.title,
       description: tool.description,
-      inputSchema: tool.strict ? inputSchemaOf(tool) : tool.inputSchema,
+      inputSchema: inputSchemaOf(tool),
       annotations: { title: tool.title, ...tool.annotations },
     },
     // clientInfo is known once the client has initialized: read per call.

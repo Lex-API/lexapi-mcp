@@ -6,6 +6,7 @@ All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.or
 
 ### Changed
 - `lex_check_citation` looks an article up in the version of the act for `date` (default today) when a newer version exists. An article deleted or renumbered since is `found: false` with `foundAsPublished: true`, and an inserted one is found. It costs 1–5 credits more; at most 16 in all.
+- A parameter that a tool does not have is an error. Before, it was dropped without a word, so `date_to` beside `filters` looked as if it had been applied.
 
 ### Added
 - `lex_semantic_case_law` returns the Court's own `ruling` instead of the model-written summary (LexAPI API 4.2.0 or later). A summary shown without one says that a model wrote it.
