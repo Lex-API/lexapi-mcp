@@ -851,7 +851,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Semantic search over EU case law',
     description:
-      'Find CJEU / General Court judgments, orders and AG opinions by meaning. Returns cases with celex (the id works with lex_get_document), case number, ECLI, court, date, score and a summary. Cost: 5 credits (15 with hyde, refunded to 5 if it falls back). Leave hyde off unless a short keyword query returns little.',
+      'Find CJEU / General Court judgments, orders and AG opinions by meaning. Returns cases with celex (for lex_get_document), case number, ECLI, court, date, score and the ruling (if not held: a model-written summary). Cost: 5 credits (15 with hyde, refunded to 5 if it falls back). Use hyde only when a keyword query returns little.',
     inputSchema: {
       query: z.string().trim().min(3).max(1000).describe('Natural-language question or description of the legal issue.'),
       limit: z.number().int().min(1).max(100).default(10).describe('Max cases (plan cap: FREE 10, STARTER 20, PROFESSIONAL 50, higher 100). One result per case.'),

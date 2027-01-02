@@ -478,6 +478,16 @@ describe('lex_semantic_legislation', () => {
 });
 
 describe('lex_semantic_case_law', () => {
+  it('the ruling takes the place of the model-written summary', async () => {
+    const hit = (ruling: unknown) => ({ body: { success: true, results: [{ score: 0.8, language: 'fr', summary: 'Infringement alone can suffice.', snippet: 'Infringement alone', ruling, metadata: { celex_id: '62021CJ0687' } }] } });
+    const ask = async (ruling: unknown) => (await call('lex_semantic_case_law', { query: 'GDPR damages' }, () => hit(ruling))).data.results[0];
+    const held = await ask({ text: 'On those grounds, the Court hereby rules: …', language: 'en', truncated: true });
+    expect(held).toMatchObject({ ruling: 'On those grounds, the Court hereby rules: …', rulingLanguage: 'en', rulingNote: expect.stringMatching(/operativePart/) });
+    for (const k of ['summary', 'summaryNote', 'snippet']) expect(held).not.toHaveProperty(k);
+    expect(await ask({ text: 'Dit pour droit', language: 'fr' })).not.toHaveProperty('rulingLanguage');
+    for (const none of [undefined, { text: ' ' }, 'x']) expect(await ask(none)).toMatchObject({ summary: 'Infringement alone can suffice.', summaryNote: expect.any(String) });
+  });
+
   it('forwards hyde, language, include and typed filters; drops snapshot ids and duplicate snippet', async () => {
     const { calls, data } = await call('lex_semantic_case_law', {
       query: 'credit scoring article 22', hyde: true, language: 'fr', filters: { court: 'Court of Justice', date_from: '2020-01-01' },
@@ -500,6 +510,7 @@ describe('lex_semantic_case_law', () => {
     expect(data.results[0]).toEqual({
       celex: '62021CJ0634', documentType: 'judgment', score: 0.764, case_name: 'SCHUFA', case_number: 'C-634/21',
       ecli: 'ECLI:EU:C:2023:957', court: 'Court of Justice', decision_date: '2023-12-07', summary: 'The Court held …', outcome: 'upheld',
+      summaryNote: expect.stringMatching(/^Written by a model/),
     });
     expect(data.hyde).toBe(true);
     expect(data).not.toHaveProperty('hypotheticalDocument');

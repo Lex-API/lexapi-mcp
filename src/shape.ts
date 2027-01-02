@@ -541,6 +541,7 @@ const CASE_ANALYTICS = [
 export function shapeCaseLawHit(r: unknown): Obj {
   if (!isObj(r)) return {};
   const md = isObj(r.metadata) ? r.metadata : {};
+  const ruling = isObj(r.ruling) && typeof r.ruling.text === 'string' && r.ruling.text.trim() ? r.ruling : undefined;
   const out: Obj = {
     celex: md.celex_id,
     documentType: md.document_type,
@@ -553,9 +554,14 @@ export function shapeCaseLawHit(r: unknown): Obj {
     parties: r.parties,
     language: r.language && r.language !== 'en' ? r.language : undefined,
     paragraph: md.paragraph_number,
+    // The Court's own ruling (API 4.2.0) instead of the model-written summary, which can contradict it.
+    ruling: ruling?.text,
+    rulingLanguage: ruling && ruling.language !== (r.language ?? 'en') ? ruling.language : undefined,
+    rulingNote: ruling?.truncated === true ? 'Cut: lex_get_document with include ["operativePart"] has the whole ruling.' : undefined,
     // `snippet` is the head of `summary` when one exists — send one, not both.
-    summary: r.summary,
-    snippet: r.summary ? undefined : r.snippet,
+    summary: ruling ? undefined : r.summary,
+    summaryNote: !ruling && r.summary ? 'Written by a model and can be wrong: read the decision before relying on it.' : undefined,
+    snippet: ruling || r.summary ? undefined : r.snippet,
     text: r.text,
     sourceUrl: sourceUrlOf(r.provenance),
   };
