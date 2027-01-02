@@ -2,7 +2,7 @@
 
 All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.org); while the package is 0.x, a minor bump can change behaviour.
 
-## Unreleased
+## 0.8.1 — 2027-01-02
 
 ### Fixed
 - Judgments and orders come with their ruling: `operativePart`, ahead of the paragraphs, in `lex_get_document`, `lex_get_documents_batch` and `lex_get_document_by_url` (LexAPI API 3.4.0 or later). Before, the paragraphs ended at the costs and nothing said that the ruling was missing. It is in the outline too, and a cut never hides it. `include: ["operativePart"]` reads the ruling alone. A judgment or order without a separate ruling says so in `note`.
