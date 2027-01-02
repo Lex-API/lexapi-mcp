@@ -582,8 +582,9 @@ export function shapeCaseLawHit(r: unknown): Obj {
 
 /** The documents of one case share the register number in their CELEX: 62017CJ0055, 62017CC0055, 62017CJ0055_SUM. */
 const caseKey = (celex: unknown): string | undefined => {
-  const m = /^6(\d{4})([CTF])[A-Z](\d{4}(?:\(\d+\))?)/.exec(String(celex ?? ''));
-  return m ? `${m[1]}${m[2]}${m[3]}` : undefined;
+  const m = /^6(\d{4})([CTF])([A-Z])(\d{4}(?:\(\d+\))?)/.exec(String(celex ?? ''));
+  // Opinions of the Court (V, X) have a register of their own: Opinion 1/17 is not Case C-1/17.
+  return m ? `${m[1]}${m[2]}${/[VX]/.test(m[3]) ? m[3] : ''}${m[4]}` : undefined;
 };
 /** The judgment speaks for its case, then the order, then the rest: opinions and summaries. */
 const caseRank = (celex: unknown): number => {

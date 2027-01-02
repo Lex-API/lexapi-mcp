@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { consolidatedBaseOf, creditNotice, shapeContent, shapeDocument, shapeMetadata, shapeSearch } from '../src/shape.js';
+import { consolidatedBaseOf, creditNotice, shapeContent, shapeDocument, shapeMetadata, shapeSearch, shapeCaseLaw } from '../src/shape.js';
 
 describe('consolidatedBaseOf', () => {
   it('derives the base act and date', () => {
@@ -184,6 +184,13 @@ describe('shapeSearch', () => {
 });
 
 describe('fields of API 4.2.0', () => {
+  it('an Opinion of the Court is not the case with the same number', () => {
+    const body = { results: [{ metadata: { celex_id: '62017CJ0001' }, score: 0.9 }, { metadata: { celex_id: '62017CV0001' }, score: 0.8 }, { metadata: { celex_id: '62017CC0001' }, score: 0.7 }] };
+    const r = shapeCaseLaw({ status: 200, headers: {}, body } as never) as { results: Array<{ celex: string; sameCase?: Array<{ celex: string }> }> };
+    expect(r.results.map((x) => x.celex)).toEqual(['62017CJ0001', '62017CV0001']);
+    expect(r.results[0].sameCase?.map((x) => x.celex)).toEqual(['62017CC0001']);
+  });
+
   it('a later outline page is the article list alone, so it holds more of it', () => {
     const content = {
       sections: Array.from({ length: 40 }, (_, i) => ({ type: 'chapter', number: `CHAPTER ${i}`, title: 'A chapter title of some length' })),

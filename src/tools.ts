@@ -513,7 +513,7 @@ export const tools: ToolDef[] = [
       procedure: oneOrMany(PROCEDURES, 'Legislative procedure(s).').optional(),
       domain: z.enum(['EU_LAW', 'NATIONAL_LAW', 'ALL']).optional().describe(`EUR-Lex collection. ${NATIONAL_DOMAIN_NOTE}`),
       subdomain: oneOrMany(SUBDOMAINS, 'EUR-Lex sub-collection(s), e.g. "case-law", "legislation", "consolidated"; the national case-law value is EUR-Lex\'s own collection, not the lex_national_* tools.').optional(),
-      language: lang('Language the words are looked for in, and of the titles (default en).').optional(),
+      language: lang('Language of the titles; the words are looked for in it and in English (default en).').optional(),
       maxPages: z.number().int().min(1).max(100).default(1).describe('Result pages to fetch (3 credits each; clamped to the plan\'s maxPages, see lex_info). More pages help when a tight date filter reports postFilteredBy "date".'),
       fresh: z.boolean().optional().describe('Bypass the 60-minute result cache.'),
     },
