@@ -640,6 +640,21 @@ describe('identity, versions, info, export', () => {
     expect(data).not.toHaveProperty('subscription');
   });
 
+  it('a number that names no document: lex_resolve gives no links, lex_transposition says it is not found', async () => {
+    const answer = (exists: unknown) => () => ({ body: { success: true, identifier: '32014R1987', identifierType: 'celex', resolvedVia: 'celex', verified: false, exists, celex: '32014R1987', urls: { html: 'https://eur-lex.europa.eu/x' } } });
+    const none = (await call('lex_resolve', { identifier: '32014R1987' }, answer(false))).data;
+    expect(none).toMatchObject({ celex: '32014R1987', exists: false, note: expect.stringMatching(/No document has the number 32014R1987/) });
+    expect(none).not.toHaveProperty('urls');
+    for (const exists of [true, null, undefined]) {
+      const { data } = await call('lex_resolve', { identifier: '32014R1987' }, answer(exists));
+      expect(data).toHaveProperty('urls');
+      expect(data).not.toHaveProperty('note');
+    }
+    const measures = (exists: unknown) => () => ({ body: { success: true, document: { id: '32017L0746', celexNumber: '32017L0746', jurisdiction: 'EU', documentKind: 'act', title: null, exists }, jurisdictions: [], truncated: false } });
+    expect((await call('lex_transposition', { celexNumber: '32017L0746' }, measures(false))).data).toMatchObject({ document: { exists: false }, notFound: expect.stringMatching(/No act has the number 32017L0746/) });
+    expect((await call('lex_transposition', { celexNumber: '32017L0746' }, measures(true))).data).not.toHaveProperty('notFound');
+  });
+
   it('lex_get_document_version: by date or version, exactly one', async () => {
     const reply = () => ({ body: { success: true, celex: '32016R0679', language: 'en', asOf: '2026-06-15', document: { version: 2, isCurrent: false, fetchedAt: '2026-03-15', parsedContent: fakeDocument(2).content } } });
     const byDate = await call('lex_get_document_version', { celexNumber: '32016R0679', date: '2026-06-15' }, reply);

@@ -2,6 +2,14 @@
 
 All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.org); while the package is 0.x, a minor bump can change behaviour.
 
+## Unreleased
+
+### Changed
+- `lex_check_citation` looks an article up in the version of the act for `date` (default today) when a newer version exists. An article deleted or renumbered since is `found: false` with `foundAsPublished: true`, and an inserted one is found. It costs 1–5 credits more; at most 16 in all.
+
+### Added
+- `lex_resolve` and `lex_transposition` say when a CELEX number names no document (`exists: false`; LexAPI API 4.2.0 or later). `lex_resolve` gives no links then.
+
 ## 0.8.1 — 2027-01-02
 
 ### Fixed

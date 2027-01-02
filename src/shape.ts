@@ -1055,9 +1055,10 @@ export function shapeTransposition(res: LexResponse<Json>, limit: number, offset
     return compact({ jurisdiction: c.jurisdiction, live: c.live, counts: c.counts, measures: shown });
   });
   const total = index;
-  const doc = isObj(b.document) ? compact({ ...nodeFields(b.document), title: b.document.title }) : undefined;
+  const doc = isObj(b.document) ? compact({ ...nodeFields(b.document), title: b.document.title, exists: b.document.exists }) : undefined;
   const out: Obj = compact({
     document: doc,
+    notFound: doc?.exists === false ? `No act has the number ${String((doc as Obj).celex ?? '')}: it is in neither LexAPI nor the Publications Office's register. Check the number; the empty list says nothing about transposition.` : undefined,
     note: b.note,
     includeNational: b.includeNational,
     termsRequired: b.termsRequired,

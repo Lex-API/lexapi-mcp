@@ -440,7 +440,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Check a citation against the source',
     description:
-      'Look a citation up: whether the document exists, its canonical id, title and link, whether a given article is in its text, and whether the act is in force today. Takes a CELEX, EUR-Lex URL, ELI or ECLI, or a national document id. exists, inForce and article.found are "unknown" when the check could not be made, which does not mean that the document or article does not exist; notChecked lists what could not be checked and why. A case number that is not found is "unknown" too: joined cases have the number of the first; the note says how to search for it. article.found: true shows that the article unit is in the text compared, not that the citation supports a claim. inForce does not cover amendments and is not recorded for many acts. The article is looked up in the identified text (the act as published, unless a consolidated CELEX is given). For an EU act (CELEX sector 3), consolidationStatus says whether a newer consolidated version exists; "not_reported" means that the API did not say, not that none exists. A national result carries attribution, which must be kept with republished content (Terms). Cost: 1 credit to resolve a URL, ELI or ECLI (a CELEX only with a tag such as _SUM, or cut short), plus one read: 1 credit from the corpus, 4 via the Publications Office, 5 live; an article that is not matched can cost a second read. A national id: 1 credit. At most 11 credits.',
+      'Look a citation up: whether the document exists, its id, title and link, whether an article is in its text, and whether the act is in force today. Takes a CELEX, EUR-Lex URL, ELI or ECLI, or a national document id. exists, inForce and article.found are "unknown" when the check could not be made, which does not mean that the document or article does not exist; notChecked lists what was not checked and why. A case number that is not found is "unknown" too: joined cases have the number of the first; the note says how to search for it. article.found: true shows that the article unit is in the text compared, not that the citation supports a claim. inForce does not cover amendments and is not recorded for many acts. The article is looked up in the identified text or, if an act has a newer version, in that for date (default today): see checkedIn; found: false with foundAsPublished: true = deleted or renumbered. For an EU act (CELEX sector 3), consolidationStatus says whether a newer consolidated version exists; "not_reported" means that the API did not say, not that none exists. Keep a national result\'s attribution with republished content (Terms). Cost: 1 credit to resolve a URL, ELI or ECLI (a CELEX only with a tag such as _SUM, or cut short), plus one read: 1 credit from the corpus, 4 via the Publications Office, 5 live; an article that is not matched can cost a second read, the version for date another. A national id: 1 credit. At most 16 credits.',
     inputSchema: {
       identifier: z.string().trim().min(3).max(2000).describe('CELEX, EUR-Lex URL, ELI URI or ECLI, or a national document id such as "AT-NOR-12345".'),
       article: oneArticle('Also look this article up among the text\'s article units: "17", "Art. 17", "Article 17(1)" (a paragraph or point is not checked); for a national id, the unit number as the source writes it, e.g. "§ 17".'),
@@ -545,7 +545,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Resolve a legal identifier to CELEX',
     description:
-      'Turn a EUR-Lex URL, an ELI URI, an ECLI (e.g. ECLI:EU:C:2020:559) or a bare CELEX into the canonical CELEX number plus EUR-Lex links. celex: null with a reason means that none was established. ECLIs resolve only for case law in the LexAPI corpus. resolvedVia: celex, url, ecli-corpus, eli-corpus, eli-cellar (Publications Office register) or eli (derived from the ELI pattern, unverified). verified: false is normal for a CELEX in its usual form, bare or in a URL, which is not looked up. Cost: 1 credit.',
+      'Turn a EUR-Lex URL, an ELI URI, an ECLI (e.g. ECLI:EU:C:2020:559) or a bare CELEX into the canonical CELEX number plus EUR-Lex links. celex: null with a reason means that none was established. ECLIs resolve only for case law in the LexAPI corpus. resolvedVia: celex, url, ecli-corpus, eli-corpus, eli-cellar (Publications Office) or eli (from the ELI pattern, unverified). exists: false = no such document; null or absent = not checked. verified: false = only read off the identifier. Cost: 1 credit.',
     inputSchema: {
       identifier: z.string().trim().min(3).max(2000).describe('CELEX, EUR-Lex URL, ELI URI or ECLI.'),
     },
@@ -553,7 +553,13 @@ export const tools: ToolDef[] = [
     handler: async (a, client) => {
       try {
         const res = await client.resolve({ identifier: a.identifier });
-        return withNotice(res, stripEnvelope(res.body));
+        const b = stripEnvelope(res.body);
+        // Links to a document that does not exist read like proof that it does.
+        if (b.exists === false) {
+          delete b.urls;
+          b.note = `No document has the number ${String(b.celex)}: it is in neither LexAPI nor the Publications Office's register. Do not cite it; check the number (lex_search finds documents by title).`;
+        }
+        return withNotice(res, b);
       } catch (err) {
         // The API's own NOT_FOUND is an answer: no CELEX, and its message says why.
         if (!(err instanceof LexAPIError) || err.status !== 404 || routeMissing(err)) throw err;

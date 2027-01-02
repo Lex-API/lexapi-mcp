@@ -556,6 +556,50 @@ function guessType(identifier: string): string {
   return 'unrecognised';
 }
 
+/**
+ * The same article in the version for the date (today without one). The text
+ * compared above is the act as published: an article deleted since is in it,
+ * and one inserted since is not. Changes `article` only where the answer
+ * establishes the version; otherwise the note says that it does not.
+ */
+async function articleOnDate(article: Obj, number: string, celex: string, date: string | undefined, calls: Calls): Promise<string> {
+  const today = new Date().toISOString().slice(0, 10);
+  const asOf = date && date < today ? date : today;
+  const before = article.found === true;
+  const r = await calls.run((c) => c.legislationAsOf({ document: celex, asOf, provision: `art_${number}` }));
+  const b = r.failure ? {} : r.res.body;
+  const version = isObj(b) && b.asOf === asOf && isObj(b.asOfVersion) && typeof b.asOfVersion.celex === 'string' ? b.asOfVersion.celex : undefined;
+  const text = version && b.asOfResolved === true && isObj(b.provision) && typeof b.provision.text === 'string' ? b.provision : undefined;
+  if (version && text) {
+    Object.assign(article, {
+      found: true,
+      foundAsPublished: before,
+      checkedIn: version,
+      checkedFor: asOf,
+      id: text.id,
+      number: text.number,
+      title: text.title,
+      excerpt: truncate(String(text.text), 300),
+      note: `This is the text of ${version}, the version for ${asOf}.${before || version === celex ? '' : ' The article is not in the act as published: a later amendment inserted it.'}`,
+    });
+    delete article.language;
+  } else if (version && b.asOfReason === 'article_not_in_version') {
+    Object.assign(article, {
+      found: false,
+      foundAsPublished: before,
+      checkedIn: version,
+      checkedFor: asOf,
+      note: `Article ${number} is not in ${version}, the version for ${asOf}.${before ? ` It is in the act as published (${celex}), so a later amendment deleted or renumbered it: do not cite it as the law on that date.` : ' It is not in the act as published either.'}`,
+    });
+    for (const k of ['id', 'number', 'title', 'excerpt', 'language']) delete article[k];
+  } else {
+    const why = r.failure ? `the lookup failed: ${r.failure.reason}` : typeof b.asOfReason === 'string' ? b.asOfReason : 'the answer does not say';
+    article.note = `${String(article.note ?? '')} Whether the article is in the version for ${asOf} was not established (${why}).`.trim();
+  }
+  for (const k of Object.keys(article)) if (article[k] === undefined || article[k] === null) delete article[k];
+  return `lex_legislation_as_of for ${asOf}`;
+}
+
 export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise<Obj> {
   const identifier = a.identifier.trim();
   const calls = new Calls(client);
@@ -793,6 +837,11 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
       };
     }
     basis.article = `${call} with articleId${listRead === 'read' ? ', then the article list of the text' : listRead === 'failed' ? ', then a read of the article list that failed' : ''}`;
+    // Not for an act that has ended, unless a date is asked about: it has no version for today.
+    const art = out.article as Obj;
+    if (typeof art.found === 'boolean' && out.consolidationStatus === 'newer_version_exists' && /^3\d{4}[RLD]\d/.test(celex) && (a.date || out.inForce !== false)) {
+      basis.article += `; ${await articleOnDate(art, ref.number, celex, a.date, calls)}`;
+    }
   } else {
     Object.assign(out, unknownArticle);
   }

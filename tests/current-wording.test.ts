@@ -284,18 +284,53 @@ describe('consolidationStatus', () => {
 });
 
 describe('lex_check_citation with an article of an act that has a newer version', () => {
-  const ask = async (celex: string, article: string, extra: Record<string, unknown>) => {
-    const { client, calls } = clientWith(() => ({ body: { success: true, document: { ...fakeDocument(3, 50, { celex }), ...extra } } }));
+  const V = '02024R1689-20260727';
+  const today = new Date().toISOString().slice(0, 10);
+  const version = { celex: V, kind: 'consolidated', date: '2026-07-27' };
+  const newer = { consolidationStatus: 'newer_version_exists', latestConsolidated };
+  const ask = async (celex: string, article: string, extra: Record<string, unknown>, asOf: Record<string, unknown> | number = {}, date?: string) => {
+    const { client, calls } = clientWith((c) => {
+      if (!c.url.pathname.endsWith('/legislation/as-of')) return { body: { success: true, document: { ...fakeDocument(3, 50, { celex }), ...extra } } };
+      return typeof asOf === 'number' ? { status: asOf, body: { success: false, code: 'UPSTREAM_ERROR', error: 'down' } } : { body: { success: true, document: celex, asOf: (c.body as any).asOf, ...asOf } };
+    }, { maxRetries: 0 });
     const tool = tools.find((t) => t.name === 'lex_check_citation')!;
-    return { calls, article: (parseText(await runTool(tool, z.object(tool.inputSchema).parse({ identifier: celex, article }), client)) as any).article };
+    return { calls, article: (parseText(await runTool(tool, z.object(tool.inputSchema).parse({ identifier: celex, article, date }), client)) as any).article };
   };
-  it('the excerpt says which text it is and how to read the current one, without another call', async () => {
-    const newer = { consolidationStatus: 'newer_version_exists', latestConsolidated };
-    const act = await ask(BASE, 'Article 2(1)', newer);
-    expect(act.calls).toHaveLength(1);
-    expect(act.article).toMatchObject({ found: true, checkedIn: BASE, excerpt: expect.any(String),
-      note: 'This is the text as published; the newer version may have changed the article. For the current text: lex_get_document with wording "current" and articleId "2".' });
-    expect((await ask('02024R1689-20250101', '2', newer)).article.note).toMatch(/^This is the text of this consolidated version; the newer version may have changed the article\./);
+  it('the article is read in the version for today', async () => {
+    const { calls, article } = await ask(BASE, 'Article 2(1)', newer, { asOfResolved: true, asOfVersion: version, provision: { id: 'art_2', number: 'Article 2', title: 'Scope', text: 'The text of today.' } });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].body).toEqual({ document: BASE, asOf: today, provision: 'art_2' });
+    expect(article).toMatchObject({ found: true, foundAsPublished: true, checkedIn: V, checkedFor: today, excerpt: 'The text of today.' });
+  });
+  it('an article deleted since is not confirmed, and none of its old text is shown', async () => {
+    const gone = { asOfResolved: false, asOfReason: 'article_not_in_version', asOfVersion: version };
+    const { article } = await ask(BASE, '2', newer, gone);
+    expect(article).toMatchObject({ found: false, foundAsPublished: true, checkedIn: V, note: expect.stringMatching(/deleted or renumbered/) });
+    expect(article).not.toHaveProperty('excerpt');
+    expect((await ask(BASE, '99', newer, gone)).article).toMatchObject({ found: false, foundAsPublished: false, note: expect.stringMatching(/not in the act as published either/) });
+  });
+  it('an article inserted since is found', async () => {
+    const { article } = await ask(BASE, '99', newer, { asOfResolved: true, asOfVersion: version, provision: { id: 'art_99', text: 'New.' } });
+    expect(article).toMatchObject({ found: true, foundAsPublished: false, checkedIn: V, note: expect.stringMatching(/later amendment inserted it/) });
+  });
+  it('a date in the past is asked for itself, one in the future as today', async () => {
+    expect((await ask(BASE, '2', newer, {}, '2025-03-01')).calls[1].body).toMatchObject({ asOf: '2025-03-01' });
+    expect((await ask(BASE, '2', newer, {}, '2999-01-01')).calls[1].body).toMatchObject({ asOf: today });
+  });
+  it('not established or failed: the published text stands, and the note says what is not known', async () => {
+    for (const [answer, why] of [[{ asOfResolved: false, asOfReason: 'amendment_not_consolidated', asOfVersion: version }, 'amendment_not_consolidated'], [503, 'the lookup failed'], [{}, 'does not say']] as const) {
+      const { article } = await ask(BASE, '2', newer, answer as any);
+      expect(article).toMatchObject({ found: true, checkedIn: BASE, excerpt: expect.any(String) });
+      expect(article.note).toMatch(/^This is the text as published; .* was not established \(/);
+      expect(article.note).toContain(why);
+    }
+  });
+  it('no lookup for a consolidated CELEX, or an act that has ended when no date is given', async () => {
+    const old = await ask('02024R1689-20250101', '2', newer);
+    expect(old.calls).toHaveLength(1);
+    expect(old.article.note).toMatch(/^This is the text of this consolidated version; the newer version may have changed the article\./);
+    expect((await ask(BASE, '2', { ...newer, inForce: false, notInForceReason: 'repealed' })).calls).toHaveLength(1);
+    expect((await ask(BASE, '2', { ...newer, inForce: false, notInForceReason: 'repealed' }, {}, '2025-03-01')).calls).toHaveLength(2);
   });
   it('nothing is said when no newer version is reported, or the article is not found', async () => {
     for (const extra of [{}, { consolidationStatus: 'no_newer_version' }, { consolidationStatus: 'unknown' }]) expect((await ask(BASE, '2', extra)).article).not.toHaveProperty('note');
