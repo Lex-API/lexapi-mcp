@@ -151,12 +151,13 @@ describe('MCP protocol (in-memory)', () => {
     // 61.27k with destructiveHint: false stated on the 32 read-only tools; limit 61.8k.
     // 62.09k with the wording parameter; 62.55k with it on the semantic search; limit 62.8k.
     // 62.84k with repealed acts and consolidationStatus in the descriptions; limit 63k.
+    // 63.20k with the ruling of a judgment; limit 63.3k.
     const roServer = createLexServer(new LexAPIClient({ apiKey: 'lex_good', baseUrl: apiUrl }), { readOnly: true });
     const [ra, rb] = InMemoryTransport.createLinkedPair();
     await roServer.connect(ra);
     const roClient = new Client({ name: 'test', version: '1.0.0' });
     await roClient.connect(rb);
-    expect(JSON.stringify((await roClient.listTools()).tools).length).toBeLessThan(63_000);
+    expect(JSON.stringify((await roClient.listTools()).tools).length).toBeLessThan(63_300);
     expect(listJson).not.toContain('"ga","hr","hu"'); // the 24-language enum is not repeated
     // N11: instructions cover reading a known article on a past date.
     expect(client.getInstructions()).toMatch(/consolidated version for a date/);
