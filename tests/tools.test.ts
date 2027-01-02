@@ -260,6 +260,18 @@ describe('lex_get_document', () => {
     expect(second.data.content.articles[0].id).toBe(`art_${first.data.content.articles.length + 1}`);
   });
 
+  it('include ["paragraphs"] asks the API for the ruling too, and returns both', async () => {
+    const reply = () => ({
+      body: { document: { celex: '62021CJ0300', content: { paragraphs: [{ number: 60, text: 'Costs …' }], operativePart: 'On those grounds, … hereby rules: 1. …' } } },
+    });
+    const { calls, data } = await call('lex_get_document', { celexNumber: '62021CJ0300', include: ['paragraphs'] }, reply);
+    expect(calls[0].body).toMatchObject({ include: ['paragraphs', 'operativePart'] });
+    expect(data.content).toEqual({ operativePart: 'On those grounds, … hereby rules: 1. …', paragraphs: [{ number: 60, text: 'Costs …' }] });
+    const alone = await call('lex_get_document', { celexNumber: '62021CJ0300', include: ['operativePart'] }, reply);
+    expect(alone.calls[0].body).toMatchObject({ include: ['operativePart'] });
+    expect(alone.data.content).toEqual({ operativePart: 'On those grounds, … hereby rules: 1. …' });
+  });
+
   it('include ["metadata"] returns no body', async () => {
     const { calls, data } = await call('lex_get_document', { celexNumber: '32016R0679', include: ['metadata'] }, () => ({
       body: { success: true, document: { ...fakeDocument(), content: undefined } },

@@ -122,8 +122,10 @@ describe('MCP protocol (in-memory)', () => {
     // limit raised deliberately to 69.7k. The wording parameter on
     // lex_semantic_legislation and the null answer of lex_resolve: measured
     // 70.02k. Repealed acts and consolidationStatus in the descriptions:
-    // measured 70.31k; limit raised deliberately to 70.5k.
-    expect(listJson.length).toBeLessThan(70_500);
+    // measured 70.31k; limit raised deliberately to 70.5k. The ruling of a
+    // judgment (operativePart) on the three document tools, and what offset
+    // counts: measured 70.67k; limit raised deliberately to 70.8k.
+    expect(listJson.length).toBeLessThan(70_800);
     expect(listJson).not.toContain(String(Number.MAX_SAFE_INTEGER));
     // [tool, parameter, minimum], as a client receives them.
     const whole: Array<[string, string, number]> = [

@@ -78,7 +78,7 @@ export const CITATION_PROVENANCES = ['notice', 'cellar', 'notice+cellar', 'cella
 /** How a national edge's target was identified (API 2.11.0 CitationResolution). */
 export const CITATION_RESOLUTIONS = ['id', 'key', 'abbreviation', 'text-pattern'] as const;
 
-const CONTENT_PARTS = ['metadata', 'fullText', 'articles', 'recitals', 'paragraphs', 'sections', 'tables', 'annexes'] as const;
+const CONTENT_PARTS = ['metadata', 'fullText', 'articles', 'recitals', 'paragraphs', 'operativePart', 'sections', 'tables', 'annexes'] as const;
 
 // The CELEX form the API accepts (corrigenda `32013R0952R(04)` and
 // consolidated `02016R0679-20180524` included), case-insensitive; an
@@ -229,9 +229,9 @@ const view = z.enum(['auto', 'outline', 'full']).default('auto').describe(
 const maxChars = (def: number) => z.number().int().min(2000).max(200_000).default(def)
   .describe(`Text budget in characters (default ${def}).`);
 const offset = wholeNumber(0).optional()
-  .describe('Continue after a truncated response (value given in its note).');
+  .describe('Continue after a truncated response (items to skip, given in its note).');
 const include = z.array(z.enum(CONTENT_PARTS)).min(1).optional().describe(
-  'Only these parts. "paragraphs" = judgment grounds / text of documents without articles.',
+  'Only these parts. "paragraphs" = judgment grounds + ruling ("operativePart") / text of documents without articles.',
 );
 const oneArticle = (d = 'Return only this article: "17", "art_17", "Article 17", "6a".') =>
   z.string().trim().min(1).max(40).optional().describe(d);
@@ -349,6 +349,8 @@ interface DocArgs {
 
 /** API `include` for a document request — articleId alone means "metadata + that article". */
 function apiInclude(a: DocArgs): string[] | undefined {
+  // The API keeps the ruling apart from the paragraphs: who reads the grounds needs both.
+  if (a.include?.includes('paragraphs') && !a.include.includes('operativePart')) return [...a.include, 'operativePart'];
   if (a.include?.length) return a.include;
   if (a.articleId) return ['metadata', 'articles'];
   return undefined;

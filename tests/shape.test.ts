@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { consolidatedBaseOf, creditNotice, shapeContent, shapeMetadata } from '../src/shape.js';
+import { consolidatedBaseOf, creditNotice, shapeContent, shapeDocument, shapeMetadata, shapeSearch } from '../src/shape.js';
 
 describe('consolidatedBaseOf', () => {
   it('derives the base act and date', () => {
@@ -112,5 +112,73 @@ describe('creditNotice', () => {
     expect(creditNotice({ credits: { remaining: 40, limit: 500 } })).toMatch(/40 of 500/);
     expect(creditNotice({ credits: { remaining: 2000, limit: 150_000 } })).toMatch(/2000 of 150000/);
     expect(creditNotice({})).toBeUndefined();
+  });
+});
+
+describe('the ruling of a judgment (operativePart)', () => {
+  const ruling = 'On those grounds, the Court hereby rules: 1. Article 82(1) must be interpreted as …';
+  const grounds = Array.from({ length: 60 }, (_, i) => ({ number: i + 1, text: 'g'.repeat(600) }));
+  const doc = { paragraphs: grounds, operativePart: ruling, fullText: 'dup' };
+
+  it('comes with the whole judgment', () => {
+    const r = shapeContent(doc, { maxChars: 100_000 });
+    expect(r.content!.operativePart).toBe(ruling);
+    expect(r.content!.paragraphs).toHaveLength(60);
+    expect(r.note).toBeUndefined();
+  });
+
+  it('is not hidden by an outline or a cut', () => {
+    const outline = shapeContent(doc, { maxChars: 5000 });
+    expect(outline.content).toMatchObject({ operativePart: ruling, paragraphCount: 60 });
+    const cut = shapeContent(doc, { maxChars: 5000, include: ['paragraphs'] });
+    expect(cut.content!.operativePart).toBe(ruling);
+    expect(JSON.stringify(cut.content).length).toBeLessThan(5500);
+    expect(cut.note).toMatch(/Truncated/);
+  });
+
+  it('does not shift offset, and later pages say where it is', () => {
+    const first = shapeContent(doc, { maxChars: 5000, include: ['paragraphs'] });
+    const n = (first.content!.paragraphs as unknown[]).length;
+    expect(first.note).toContain(`offset=${n}.`);
+    const next = shapeContent(doc, { maxChars: 5000, include: ['paragraphs'], offset: n });
+    expect((next.content!.paragraphs as { number: number }[])[0].number).toBe(n + 1);
+    expect(next.content).not.toHaveProperty('operativePart');
+    expect(next.note).toMatch(/ruling \(operativePart\) is on the page without offset/);
+  });
+
+  it('can be read alone, page by page when it is long', () => {
+    expect(shapeContent(doc, { maxChars: 5000, include: ['operativePart'] })).toEqual({ content: { operativePart: ruling }, note: undefined });
+    const long = { paragraphs: grounds, operativePart: 'word '.repeat(3000).trim() };
+    const cut = shapeContent(long, { maxChars: 5000, include: ['paragraphs'] });
+    expect((cut.content!.operativePart as string).length).toBeLessThanOrEqual(2500);
+    expect(cut.content!.paragraphs).not.toHaveLength(0);
+    expect(cut.note).toMatch(/is cut: \d+ more characters/);
+    let got = '';
+    for (let offset = 0; offset < 10; offset++) {
+      const page = shapeContent(long, { maxChars: 5000, include: ['operativePart'], offset });
+      if (!page.content!.operativePart) break;
+      got += `${got ? ' ' : ''}${page.content!.operativePart}`;
+    }
+    expect(got).toBe(long.operativePart);
+  });
+
+  it('stays out of parts that were not about the grounds', () => {
+    expect(shapeContent(doc, { maxChars: 5000, include: ['fullText'] }).content).toEqual({ fullText: 'dup' });
+  });
+
+  it('says so when a judgment has none, and only then', () => {
+    const read = (celex: string, content: object, include?: string[]) => shapeDocument({ celex, content }, {}, { maxChars: 100_000, include }).note;
+    expect(read('61962CJ0026', { paragraphs: grounds })).toMatch(/no separate ruling/);
+    expect(read('61962CJ0026', { paragraphs: grounds, operativePart: ruling })).toBeUndefined();
+    expect(read('62021CC0300', { paragraphs: grounds })).toBeUndefined();
+    expect(read('52020DC0001', { paragraphs: grounds })).toBeUndefined();
+    expect(read('61962CJ0026', { paragraphs: grounds }, ['metadata'])).toBeUndefined();
+  });
+});
+
+describe('shapeSearch', () => {
+  it('leaves out rows without any field', () => {
+    const r = shapeSearch({ body: { totalResults: 2, results: [{}, { celex: '32016R0679' }] }, headers: {} } as never);
+    expect(r).toMatchObject({ resultCount: 1, results: [{ celex: '32016R0679' }] });
   });
 });

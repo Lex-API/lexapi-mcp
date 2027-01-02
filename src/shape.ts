@@ -187,6 +187,18 @@ export interface ContentOptions {
 const PART_ORDER = ['articles', 'recitals', 'paragraphs', 'annexes', 'tables', 'sections', 'fullText'] as const;
 type Part = (typeof PART_ORDER)[number];
 
+/**
+ * The ruling of a judgment or order ("On those grounds, the Court hereby
+ * rules: …"): one string, which the API keeps apart from the paragraphs. It is
+ * returned ahead of them, so that a cut or an outline never hides it. It does
+ * not count in `offset`.
+ */
+const RULING = 'operativePart';
+const rulingOf = (content: Obj): string | undefined => {
+  const v = content[RULING];
+  return typeof v === 'string' && v.trim() ? v : undefined;
+};
+
 interface Item { part: Part; value: unknown; label: string }
 
 /** Split a long string into pieces of at most `max` chars, preferring line / word boundaries. */
@@ -284,6 +296,7 @@ function readingHint(content: Obj, opts?: ContentOptions): string {
   const has = (k: string) => Array.isArray(content[k]) && (content[k] as unknown[]).length > 0;
   const ways: string[] = [];
   if (has('articles')) ways.push(`one article with articleId (e.g. "${firstArticleId(content)}")`);
+  if (rulingOf(content)) ways.push('the whole ruling with include ["operativePart"]');
   if (has('paragraphs')) ways.push('the paragraphs (judgment grounds / body text) with include ["paragraphs"]');
   if (has('recitals')) ways.push('the recitals with include ["recitals"]');
   if (has('annexes')) ways.push('the annexes with include ["annexes"]');
@@ -336,7 +349,9 @@ function outlineOf(content: Obj, maxChars: number, offset: number): { outline: O
  */
 export function shapeContent(content: unknown, opts: ContentOptions): { content?: Obj; note?: string } {
   if (!isObj(content)) return {};
-  if (opts.include && !opts.include.some((p) => (PART_ORDER as readonly string[]).includes(p))) return {};
+  const ruling = rulingOf(content);
+  const asksRuling = !!opts.include?.includes(RULING);
+  if (opts.include && !asksRuling && !opts.include.some((p) => (PART_ORDER as readonly string[]).includes(p))) return {};
   const explicit = opts.include?.filter((p): p is Part => (PART_ORDER as readonly string[]).includes(p));
   // Without an explicit include, fullText duplicates the structured parts —
   // use it only when the document has no structured body at all.
@@ -346,25 +361,39 @@ export function shapeContent(content: unknown, opts: ContentOptions): { content?
     : structured.length ? structured.filter((p) => p !== 'sections') : ['fullText'];
 
   const chunk = Math.max(1000, Math.floor(opts.maxChars * 0.9));
-  const all = itemsOf(content, parts, chunk);
-  const totalSize = all.reduce((n, i) => n + size(i.value), 0);
   const offset = Math.max(0, opts.offset ?? 0);
+  // Only the ruling was asked for: page through it like any other text.
+  if (asksRuling && !explicit?.length) return rulingOnly(ruling, chunk, offset);
+
+  const all = itemsOf(content, parts, chunk);
+  // The ruling belongs to the grounds: with them, or when nothing was selected.
+  const withRuling = ruling !== undefined && (asksRuling || !explicit || explicit.includes('paragraphs'));
+  const totalSize = all.reduce((n, i) => n + size(i.value), 0) + (withRuling ? ruling.length : 0);
 
   // Explicitly selected parts are read, never outlined — unless the caller
   // asked for the outline itself.
   let view = opts.view ?? 'auto';
   if (view === 'auto') view = explicit?.length || offset || totalSize <= opts.maxChars ? 'full' : 'outline';
 
+  // First page only; at most half the budget, so the grounds always get on.
+  const half = Math.floor(opts.maxChars / 2);
+  const shown = !withRuling || offset ? undefined
+    : ruling.length > half && totalSize > opts.maxChars ? splitText(ruling, half)[0] : ruling;
+  const rulingNote = !withRuling ? undefined
+    : shown === undefined ? 'The ruling (operativePart) is on the page without offset.'
+      : shown !== ruling ? `The ruling (operativePart) is cut: ${ruling.length - shown.length} more characters; read it whole with include ["operativePart"].`
+        : undefined;
+
   if (view === 'outline') {
-    const { outline, note } = outlineOf(content, opts.maxChars, offset);
+    const { outline, note } = outlineOf(content, opts.maxChars - (shown?.length ?? 0), offset);
     return {
-      content: outline,
-      note: [`Outline only: the body is ${totalSize} characters (budget maxChars=${opts.maxChars}).`, note, readingHint(content, opts)].filter(Boolean).join(' '),
+      content: shown === undefined ? outline : { [RULING]: shown, ...outline },
+      note: [`Outline only: the body is ${totalSize} characters (budget maxChars=${opts.maxChars}).`, note, rulingNote, readingHint(content, opts)].filter(Boolean).join(' '),
     };
   }
 
-  const out: Obj = {};
-  let used = 0;
+  const out: Obj = shown === undefined ? {} : { [RULING]: shown };
+  let used = shown?.length ?? 0;
   let emitted = 0;
   let clipped = false;
   const rest = all.slice(offset);
@@ -375,7 +404,7 @@ export function shapeContent(content: unknown, opts: ContentOptions): { content?
     let value = item.value;
     if (used + s > opts.maxChars) {
       if (emitted > 0) { stoppedAt = i; break; }
-      value = clipItem(item, opts.maxChars);
+      value = clipItem(item, opts.maxChars - used);
       clipped = true;
     }
     if (item.part === 'fullText') {
@@ -389,7 +418,7 @@ export function shapeContent(content: unknown, opts: ContentOptions): { content?
     emitted++;
   }
 
-  const notes: string[] = [];
+  const notes: string[] = rulingNote ? [rulingNote] : [];
   if (offset) notes.push(`Skipped the first ${offset} items (offset).`);
   if (offset >= all.length && all.length) notes.push(`offset ${offset} is past the end (${all.length} items).`);
   if (all.some((i) => / part \d+\/\d+$/.test(i.label))) notes.push('Long items are split into consecutive parts ("part j/k").');
@@ -400,6 +429,22 @@ export function shapeContent(content: unknown, opts: ContentOptions): { content?
   if (clipped) notes.push('One item was longer than maxChars and was cut; raise maxChars (max 200000) to read it whole.');
   return { content: out, note: notes.length ? notes.join(' ') : undefined };
 }
+
+/** `include: ["operativePart"]` alone: the ruling, paged by offset when it is long. */
+function rulingOnly(ruling: string | undefined, chunk: number, offset: number): { content: Obj; note?: string } {
+  if (ruling === undefined) return { content: {}, note: NO_RULING };
+  const pieces = splitText(ruling, chunk);
+  if (offset >= pieces.length) return { content: {}, note: `offset ${offset} is past the end (${pieces.length} items).` };
+  return {
+    content: { [RULING]: pieces[offset] },
+    note: pieces.length === 1 ? undefined
+      : `Part ${offset + 1} of ${pieces.length} of the ruling.${offset + 1 < pieces.length ? ` Call again with the same arguments and offset=${offset + 1}.` : ''}`,
+  };
+}
+
+const NO_RULING = 'LexAPI has no separate ruling (operativePart) for this document. If it is a judgment or order, the ruling may still be at the end of include ["fullText"].';
+// Judgments and orders of the EU courts; opinions have no ruling.
+const HAS_RULING = /^6\d{4}[CTF][JOB]\d/;
 
 function firstArticleId(content: Obj): string | undefined {
   const a = Array.isArray(content.articles) ? content.articles[0] : undefined;
@@ -418,6 +463,12 @@ export function shapeDocument(doc: unknown, headers: LexResponse['headers'], opt
   const { content, note } = shapeContent(doc.content, { ...opts, current: doc.asOfResolved !== undefined });
   if (content) out.content = content;
   if (note) out.note = note;
+  // Paragraphs end at the costs: without the ruling beside them, say that it is missing.
+  const c = doc.content;
+  const reads = !opts.include?.length || opts.include.includes('paragraphs');
+  if (reads && isObj(c) && Array.isArray(c.paragraphs) && c.paragraphs.length && !rulingOf(c) && HAS_RULING.test(String(out.celex ?? ''))) {
+    out.note = [note, NO_RULING].filter(Boolean).join(' ');
+  }
   return out;
 }
 
@@ -442,7 +493,7 @@ export function shapeSearchResult(r: unknown): Obj {
 
 export function shapeSearch(res: LexResponse<Json>): Obj {
   const b = res.body;
-  const results = Array.isArray(b.results) ? b.results.map(shapeSearchResult) : [];
+  const results = Array.isArray(b.results) ? b.results.map(shapeSearchResult).filter((r) => Object.keys(r).length) : [];
   return compact({
     totalResults: b.totalResults,
     totalPages: b.totalPages,
@@ -465,7 +516,7 @@ export function shapeSearch(res: LexResponse<Json>): Obj {
 
 export function shapeRecent(res: LexResponse<Json>): Obj {
   const b = res.body;
-  const results = Array.isArray(b.results) ? b.results.map(shapeSearchResult) : [];
+  const results = Array.isArray(b.results) ? b.results.map(shapeSearchResult).filter((r) => Object.keys(r).length) : [];
   const p = isObj(b.parameters) ? b.parameters : {};
   return compact({
     window: p.dateFrom && p.dateTo ? `${p.dateFrom}..${p.dateTo}` : undefined,
