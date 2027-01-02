@@ -108,12 +108,13 @@ export const IN_FORCE_KEYS = ['inForce', 'notInForceReason', 'endOfValidity', 'e
 
 // Which act repeals it, and the correction notices for the text (API 4.1.0).
 // An act can have `repeal` and `inForce: true`.
-const NOTE_KEYS = ['repeal', 'annulment', 'corrigenda'] as const;
+// A proposal can have `withdrawal`; `changeMarkers` is the legend of a consolidated text.
+const NOTE_KEYS = ['repeal', 'annulment', 'withdrawal', 'pendingAmendments', 'corrigenda', 'changeMarkers'] as const;
 
 /** The in-force and repeal fields an API object carries, as they are ({} when it has none). */
 export function inForceFields(o: Obj): Obj {
   const out: Obj = {};
-  for (const k of [...IN_FORCE_KEYS, 'repeal', 'annulment']) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
+  for (const k of [...IN_FORCE_KEYS, 'repeal', 'annulment', 'withdrawal']) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
   return out;
 }
 
@@ -323,7 +324,9 @@ function outlineOf(content: Obj, maxChars: number, offset: number): { outline: O
   });
   // The article list is the part that grows (CRR-size acts: ~500 entries) —
   // bound it by maxChars and page it with offset.
-  let budget = maxChars - size(base);
+  // A later page continues the article list; the parts around it were on the first.
+  const head = offset > 0 && articles.length ? {} : base;
+  let budget = maxChars - size(head);
   const listed: unknown[] = [];
   const from = Math.min(offset, articles.length);
   let i = from;
@@ -335,7 +338,7 @@ function outlineOf(content: Obj, maxChars: number, offset: number): { outline: O
     budget -= s;
     listed.push(entry);
   }
-  const outline = compact({ ...base, articles: listed, articleCount: articles.length > listed.length ? articles.length : undefined });
+  const outline = compact({ ...head, articles: listed, articleCount: articles.length > listed.length ? articles.length : undefined });
   const note = articles.length && (from > 0 || i < articles.length)
     ? `Article list ${from + 1}–${i} of ${articles.length}${i < articles.length ? `; call again with view "outline" and offset=${i} for the rest` : ''}.`
     : undefined;
@@ -491,6 +494,8 @@ export function shapeSearchResult(r: unknown): Obj {
     // 24 codes per hit is a lot of tokens for "all of them".
     languages: langs.length && langs.length < ALL_LANGS ? langs.join(',') : undefined,
     url: r.url,
+    matchedActNumber: r.matchedActNumber,
+    matchedActName: r.matchedActName,
     ...Object.fromEntries(CONSOLIDATION_KEYS.map((k) => [k, r[k]])),
   });
 }
@@ -504,6 +509,8 @@ export function shapeSearch(res: LexResponse<Json>): Obj {
     pagesFetched: b.pagesFetched,
     resultCount: results.length,
     results,
+    matched: b.matched,
+    matchedLanguage: b.matchedLanguage,
     hint: b.hint,
     truncated: b.truncated,
     truncatedReason: b.truncatedReason,

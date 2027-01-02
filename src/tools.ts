@@ -500,7 +500,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Search EUR-Lex',
     description:
-      'Structured EUR-Lex search: keywords plus filters (dates, type, author, procedure, collection) → CELEX numbers, titles, dates (the full text is read with lex_get_document). Matching is literal and works best with 1–3 distinctive terms; lex_semantic_legislation / lex_semantic_case_law search by meaning. Cost: 3 credits per result page (~10 results; unfetched pages refunded).',
+      'Structured EUR-Lex search: keywords plus filters (dates, type, author, procedure, collection) → CELEX numbers, titles, dates (the full text is read with lex_get_document). The query is matched as one phrase, else by all its words (matched: all-words), and works best with 1–3 distinctive terms; an act\'s number or short name puts the act first; lex_semantic_legislation / lex_semantic_case_law search by meaning. Cost: 3 credits per result page (~10 results; unfetched pages refunded).',
     inputSchema: {
       query: z.string().max(1000).optional().describe('Search text. Quotes force an exact phrase. "*" = no text constraint (filter-only search).'),
       textScope: z.enum(['title', 'text', 'title-text', 'any']).optional().describe('Where the text must match (API default title-text).'),
@@ -513,7 +513,7 @@ export const tools: ToolDef[] = [
       procedure: oneOrMany(PROCEDURES, 'Legislative procedure(s).').optional(),
       domain: z.enum(['EU_LAW', 'NATIONAL_LAW', 'ALL']).optional().describe(`EUR-Lex collection. ${NATIONAL_DOMAIN_NOTE}`),
       subdomain: oneOrMany(SUBDOMAINS, 'EUR-Lex sub-collection(s), e.g. "case-law", "legislation", "consolidated"; the national case-law value is EUR-Lex\'s own collection, not the lex_national_* tools.').optional(),
-      language: lang('Result language (default en).').optional(),
+      language: lang('Language the words are looked for in, and of the titles (default en).').optional(),
       maxPages: z.number().int().min(1).max(100).default(1).describe('Result pages to fetch (3 credits each; clamped to the plan\'s maxPages, see lex_info). More pages help when a tight date filter reports postFilteredBy "date".'),
       fresh: z.boolean().optional().describe('Bypass the 60-minute result cache.'),
     },

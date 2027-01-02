@@ -182,3 +182,30 @@ describe('shapeSearch', () => {
     expect(r).toMatchObject({ resultCount: 1, results: [{ celex: '32016R0679' }] });
   });
 });
+
+describe('fields of API 4.2.0', () => {
+  it('a later outline page is the article list alone, so it holds more of it', () => {
+    const content = {
+      sections: Array.from({ length: 40 }, (_, i) => ({ type: 'chapter', number: `CHAPTER ${i}`, title: 'A chapter title of some length' })),
+      articles: Array.from({ length: 60 }, (_, i) => ({ id: `art_${i + 1}`, number: `Article ${i + 1}`, title: 'Scope', content: 'x' })),
+    };
+    const first = shapeContent(content, { view: 'outline', maxChars: 3000 }).content as Record<string, unknown[]>;
+    const later = shapeContent(content, { view: 'outline', maxChars: 3000, offset: first.articles?.length }).content as Record<string, unknown[]>;
+    expect(first.sections).toHaveLength(40);
+    expect(later.sections).toBeUndefined();
+    expect(later.articles?.length).toBeGreaterThan(20);
+  });
+
+  it('passes on withdrawal, amendments to come and the legend of a consolidated text', () => {
+    const doc = {
+      celex: '52022PC0496', withdrawal: { withdrawnBy: '52025XC05423', date: '2025-10-06' },
+      pendingAmendments: [{ celex: '32026R2835', date: '2027-01-18' }], changeMarkers: [{ marker: 'M1', celex: '32019L0771', title: 'x' }],
+    };
+    expect(shapeMetadata(doc)).toMatchObject({ withdrawal: doc.withdrawal, pendingAmendments: doc.pendingAmendments, changeMarkers: doc.changeMarkers });
+  });
+
+  it('says how a search matched', () => {
+    const r = shapeSearch({ status: 200, headers: {}, body: { matched: 'all-words', matchedLanguage: 'en', results: [{ celex: '32024R1309', matchedActName: true }] } } as never);
+    expect(r).toMatchObject({ matched: 'all-words', matchedLanguage: 'en', results: [{ celex: '32024R1309', matchedActName: true }] });
+  });
+});

@@ -330,7 +330,7 @@ function consolidatedPointers(md: Obj): Obj {
 
 /** The API's own statement whether a newer consolidated version exists; {} from an API that does not make one. */
 function consolidationStatusOf(md: Obj): Obj {
-  return compact({ consolidationStatus: md.consolidationStatus, consolidationCheckedAt: md.consolidationCheckedAt, repealNotice: md.repealNotice, repeal: md.repeal, annulment: md.annulment, corrigenda: md.corrigenda });
+  return compact({ consolidationStatus: md.consolidationStatus, consolidationCheckedAt: md.consolidationCheckedAt, repealNotice: md.repealNotice, repeal: md.repeal, annulment: md.annulment, withdrawal: md.withdrawal, pendingAmendments: md.pendingAmendments, corrigenda: md.corrigenda });
 }
 
 /** A date compared with the dates the API returned for a document. */
