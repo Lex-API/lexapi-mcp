@@ -330,7 +330,7 @@ function consolidatedPointers(md: Obj): Obj {
 
 /** The API's own statement whether a newer consolidated version exists; {} from an API that does not make one. */
 function consolidationStatusOf(md: Obj): Obj {
-  return compact({ consolidationStatus: md.consolidationStatus, consolidationCheckedAt: md.consolidationCheckedAt, repealNotice: md.repealNotice, repeal: md.repeal, corrigenda: md.corrigenda });
+  return compact({ consolidationStatus: md.consolidationStatus, consolidationCheckedAt: md.consolidationCheckedAt, repealNotice: md.repealNotice, repeal: md.repeal, annulment: md.annulment, withdrawal: md.withdrawal, pendingAmendments: md.pendingAmendments, corrigenda: md.corrigenda });
 }
 
 /** A date compared with the dates the API returned for a document. */
@@ -554,6 +554,50 @@ function guessType(identifier: string): string {
   if (/(^|\/)eli\/[a-z_]+\/[^/\s]/i.test(identifier)) return 'eli'; // eli/reg/2016/679/oj, eli/treaty/tfeu_2016/oj
   if (/eur-lex\.europa\.eu|data\.europa\.eu|[?&]uri=|\/eli\//i.test(identifier)) return 'url';
   return 'unrecognised';
+}
+
+/**
+ * The same article in the version for the date (today without one). The text
+ * compared above is the act as published: an article deleted since is in it,
+ * and one inserted since is not. Changes `article` only where the answer
+ * establishes the version; otherwise the note says that it does not.
+ */
+async function articleOnDate(article: Obj, number: string, celex: string, date: string | undefined, calls: Calls): Promise<string> {
+  const today = new Date().toISOString().slice(0, 10);
+  const asOf = date && date < today ? date : today;
+  const before = article.found === true;
+  const r = await calls.run((c) => c.legislationAsOf({ document: celex, asOf, provision: `art_${number}` }));
+  const b = r.failure ? {} : r.res.body;
+  const version = isObj(b) && b.asOf === asOf && isObj(b.asOfVersion) && typeof b.asOfVersion.celex === 'string' ? b.asOfVersion.celex : undefined;
+  const text = version && b.asOfResolved === true && isObj(b.provision) && typeof b.provision.text === 'string' ? b.provision : undefined;
+  if (version && text) {
+    Object.assign(article, {
+      found: true,
+      foundAsPublished: before,
+      checkedIn: version,
+      checkedFor: asOf,
+      id: text.id,
+      number: text.number,
+      title: text.title,
+      excerpt: truncate(String(text.text), 300),
+      note: `This is the text of ${version}, the version for ${asOf}.${before || version === celex ? '' : ' The article is not in the act as published: a later amendment inserted it.'}`,
+    });
+    delete article.language;
+  } else if (version && b.asOfReason === 'article_not_in_version') {
+    Object.assign(article, {
+      found: false,
+      foundAsPublished: before,
+      checkedIn: version,
+      checkedFor: asOf,
+      note: `Article ${number} is not in ${version}, the version for ${asOf}.${before ? ` It is in the act as published (${celex}), so a later amendment deleted or renumbered it: do not cite it as the law on that date.` : ' It is not in the act as published either.'}`,
+    });
+    for (const k of ['id', 'number', 'title', 'excerpt', 'language']) delete article[k];
+  } else {
+    const why = r.failure ? `the lookup failed: ${r.failure.reason}` : typeof b.asOfReason === 'string' ? b.asOfReason : 'the answer does not say';
+    article.note = `${String(article.note ?? '')} Whether the article is in the version for ${asOf} was not established (${why}).`.trim();
+  }
+  for (const k of Object.keys(article)) if (article[k] === undefined || article[k] === null) delete article[k];
+  return `lex_legislation_as_of for ${asOf}`;
 }
 
 export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise<Obj> {
@@ -793,6 +837,11 @@ export async function checkCitation(a: CheckArgs, client: LexAPIClient): Promise
       };
     }
     basis.article = `${call} with articleId${listRead === 'read' ? ', then the article list of the text' : listRead === 'failed' ? ', then a read of the article list that failed' : ''}`;
+    // Not for an act that has ended, unless a date is asked about: it has no version for today.
+    const art = out.article as Obj;
+    if (typeof art.found === 'boolean' && out.consolidationStatus === 'newer_version_exists' && /^3\d{4}[RLD]\d/.test(celex) && (a.date || out.inForce !== false)) {
+      basis.article += `; ${await articleOnDate(art, ref.number, celex, a.date, calls)}`;
+    }
   } else {
     Object.assign(out, unknownArticle);
   }
@@ -1029,8 +1078,8 @@ export async function actHistory(a: HistoryArgs, client: LexAPIClient): Promise<
     const b = edges.res.body;
     for (const g of (Array.isArray(b.citedBy) ? b.citedBy : []).filter(isObj)) {
       const rows = (Array.isArray(g.citations) ? g.citations : []).filter(isObj);
-      const type = CHANGE_TYPES.find((t) => rows.some((r) => r.citationType === t));
       const id = String(g.celexNumber ?? g.id ?? '');
+      const type = /R\(\d+\)$/i.test(id) ? 'corrigendum' : CHANGE_TYPES.find((t) => rows.some((r) => r.citationType === t));
       if (!type || !id) continue;
       changes.push({
         type,
@@ -1105,8 +1154,13 @@ export async function actHistory(a: HistoryArgs, client: LexAPIClient): Promise<
   if (!edges.failure) {
     kept.sort((x, y) => (y.date ?? `${y.celexYear ?? ''}`).localeCompare(x.date ?? `${x.celexYear ?? ''}`) || (x.celex < y.celex ? 1 : -1));
     const lists: Obj = {};
-    for (const t of CHANGE_TYPES) {
-      lists[CHANGE_LISTS[t]] = kept.filter((c) => c.type === t).map((c) => compact({
+    // A delegated act adds to the act and changes none of its text, though the
+    // Publications Office records some as amendments (32026R1770).
+    const supplements = (c: Change) => c.type === 'amendment' && /\bsupplementing\b/i.test(c.title ?? '') && !/\bamend/i.test(c.title ?? '');
+    for (const t of [...CHANGE_TYPES, 'supplement'] as const) {
+      const own = kept.filter((c) => (t === 'supplement' ? supplements(c) : c.type === t && !supplements(c)));
+      if (t === 'supplement' && !own.length) continue;
+      lists[t === 'supplement' ? 'supplementedBy' : CHANGE_LISTS[t]] = own.map((c) => compact({
         celex: c.celex,
         title: c.title,
         date: c.date,

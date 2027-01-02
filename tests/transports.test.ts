@@ -124,8 +124,10 @@ describe('MCP protocol (in-memory)', () => {
     // 70.02k. Repealed acts and consolidationStatus in the descriptions:
     // measured 70.31k; limit raised deliberately to 70.5k. The ruling of a
     // judgment (operativePart) on the three document tools, and what offset
-    // counts: measured 70.67k; limit raised deliberately to 70.8k.
-    expect(listJson.length).toBeLessThan(70_800);
+    // counts: measured 70.67k; limit raised deliberately to 70.8k. Every tool's
+    // schema says that other parameters are refused (additionalProperties:
+    // false, 29 characters each): measured 71.81k; limit 71.9k.
+    expect(listJson.length).toBeLessThan(71_900);
     expect(listJson).not.toContain(String(Number.MAX_SAFE_INTEGER));
     // [tool, parameter, minimum], as a client receives them.
     const whole: Array<[string, string, number]> = [
@@ -157,7 +159,7 @@ describe('MCP protocol (in-memory)', () => {
     await roServer.connect(ra);
     const roClient = new Client({ name: 'test', version: '1.0.0' });
     await roClient.connect(rb);
-    expect(JSON.stringify((await roClient.listTools()).tools).length).toBeLessThan(63_300);
+    expect(JSON.stringify((await roClient.listTools()).tools).length).toBeLessThan(64_300);
     expect(listJson).not.toContain('"ga","hr","hu"'); // the 24-language enum is not repeated
     // N11: instructions cover reading a known article on a past date.
     expect(client.getInstructions()).toMatch(/consolidated version for a date/);

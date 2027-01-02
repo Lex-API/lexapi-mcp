@@ -78,7 +78,7 @@ Five tools write (`lex_extract_citations`, which adds to LexAPI's shared citatio
 
 | Tool | What it does | Credits |
 |---|---|---|
-| `lex_check_citation` | Look a citation up: whether the document exists, its title and link, an article, and whether the act is in force today. | 0–6 (+ a second read, 1–5, when an article is not matched; at most 11) |
+| `lex_check_citation` | Look a citation up: whether the document exists, its title and link, an article, and whether the act is in force today. | 0–6 (+ a second read, 1–5, when an article is not matched, and 1–5 for the version of an amended act; at most 16) |
 | `lex_act_history` | The acts that amend, correct or repeal an EU act, with its in-force status today. | 2–6 (+ 1–5 per date read, up to 10 dates) |
 | `lex_research` | One query over EU legislation, EU case law and the national law of chosen live countries. | 5 per search: 10 by default, at most 80 |
 | `lex_semantic_legislation` | Find legislation articles by meaning; `wording: "current"` gives each hit the version for today, `asOf` the version listed for a date. | 5 (+ up to 5 per version fetch with `wording` or `asOf`) |

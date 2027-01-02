@@ -1012,6 +1012,17 @@ describe('lex_act_history', () => {
     return handlers.dated ? handlers.dated(celex) : notFound('unexpected');
   };
 
+  it('an act that only supplements is not an amendment, and a correction notice never is', async () => {
+    const { data } = await call('lex_act_history', { celexNumber: '32006R1907' }, route({ edges: { body: citedBy([
+      edge('32026R1770', 'amendment', 'Commission Delegated Regulation (EU) 2026/1770 supplementing Regulation (EU) 2023/1542'),
+      edge('32024R0001', 'amendment', 'Regulation supplementing Regulation (EU) 2023/1542 and amending Directive 2008/98/EC'),
+      edge('32008L0048R(01)', 'amendment'),
+    ]) } }));
+    expect(Object.fromEntries(Object.entries(data.changes).map(([k, v]) => [k, (v as any[]).map((c) => c.celex)]))).toMatchObject({
+      amendments: ['32024R0001'], corrigenda: ['32008L0048R(01)'], supplementedBy: ['32026R1770'],
+    });
+  });
+
   it('amendments, corrigenda and repeals in one result, with the 2.19.0 label', async () => {
     const { data, calls, paths } = await call('lex_act_history', { celexNumber: '32006R1907' }, route({
       act: { body: act({ inForce: true, endOfValidity: '2030-12-31' }) },

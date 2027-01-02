@@ -36,7 +36,7 @@ interface Expected {
 // The bounds of the workflow tools, from the weights and their input limits.
 const MAX_DATES = 10;
 const MAX_SEARCHES = 8 * 2;
-const CHECK_MAX = w.resolve + 2 * w.document_fetch;
+const CHECK_MAX = w.resolve + 2 * w.document_fetch + w.document_fetch; // the last: the version for the date
 const HISTORY_MIN = w.citation_cited_by + fx.corpusHit;
 const HISTORY_NO_DATES = w.citation_cited_by + w.document_metadata;
 const HISTORY_MAX = HISTORY_NO_DATES + MAX_DATES * w.document_metadata;
@@ -210,7 +210,7 @@ describe('credit costs outside the descriptions match the weights too', () => {
     }
     const doc = `${fx.corpusHit} · ${fx.cellarHit} · ${w.document_fetch}`;
     expect(column).toEqual({
-      '`lex_check_citation`': `0–${w.resolve + w.document_fetch} (+ a second read, ${fx.corpusHit}–${w.document_fetch}, when an article is not matched; at most ${CHECK_MAX})`,
+      '`lex_check_citation`': `0–${w.resolve + w.document_fetch} (+ a second read, ${fx.corpusHit}–${w.document_fetch}, when an article is not matched, and ${fx.corpusHit}–${w.document_fetch} for the version of an amended act; at most ${CHECK_MAX})`,
       '`lex_act_history`': `${HISTORY_MIN}–${HISTORY_NO_DATES} (+ ${fx.corpusHit}–${w.document_metadata} per date read, up to ${MAX_DATES} dates)`,
       '`lex_research`': `${w.semantic_legis} per search: ${2 * w.semantic_legis} by default, at most ${MAX_SEARCHES * w.semantic_legis}`,
       '`lex_semantic_legislation`': `${w.semantic_legis} (+ up to ${w.document_fetch} per version fetch with \`wording\` or \`asOf\`)`,

@@ -108,12 +108,13 @@ export const IN_FORCE_KEYS = ['inForce', 'notInForceReason', 'endOfValidity', 'e
 
 // Which act repeals it, and the correction notices for the text (API 4.1.0).
 // An act can have `repeal` and `inForce: true`.
-const NOTE_KEYS = ['repeal', 'corrigenda'] as const;
+// A proposal can have `withdrawal`; `changeMarkers` is the legend of a consolidated text.
+const NOTE_KEYS = ['repeal', 'annulment', 'withdrawal', 'pendingAmendments', 'corrigenda', 'changeMarkers'] as const;
 
 /** The in-force and repeal fields an API object carries, as they are ({} when it has none). */
 export function inForceFields(o: Obj): Obj {
   const out: Obj = {};
-  for (const k of [...IN_FORCE_KEYS, 'repeal']) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
+  for (const k of [...IN_FORCE_KEYS, 'repeal', 'annulment', 'withdrawal']) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
   return out;
 }
 
@@ -323,7 +324,9 @@ function outlineOf(content: Obj, maxChars: number, offset: number): { outline: O
   });
   // The article list is the part that grows (CRR-size acts: ~500 entries) —
   // bound it by maxChars and page it with offset.
-  let budget = maxChars - size(base);
+  // A later page continues the article list; the parts around it were on the first.
+  const head = offset > 0 && articles.length ? {} : base;
+  let budget = maxChars - size(head);
   const listed: unknown[] = [];
   const from = Math.min(offset, articles.length);
   let i = from;
@@ -335,7 +338,7 @@ function outlineOf(content: Obj, maxChars: number, offset: number): { outline: O
     budget -= s;
     listed.push(entry);
   }
-  const outline = compact({ ...base, articles: listed, articleCount: articles.length > listed.length ? articles.length : undefined });
+  const outline = compact({ ...head, articles: listed, articleCount: articles.length > listed.length ? articles.length : undefined });
   const note = articles.length && (from > 0 || i < articles.length)
     ? `Article list ${from + 1}–${i} of ${articles.length}${i < articles.length ? `; call again with view "outline" and offset=${i} for the rest` : ''}.`
     : undefined;
@@ -464,6 +467,10 @@ export function shapeDocument(doc: unknown, headers: LexResponse['headers'], opt
   if (content) out.content = content;
   if (note) out.note = note;
   // Paragraphs end at the costs: without the ruling beside them, say that it is missing.
+  // A part asked for that the text does not have: say so, never an empty object alone.
+  if (opts.include?.length && isObj(content) && !Object.keys(content).length && !note) {
+    out.note = `LexAPI has no ${opts.include.join(' or ')} for this document in this language. They may be in the text without being marked as such: read include ["fullText"].`;
+  }
   const c = doc.content;
   const reads = !opts.include?.length || opts.include.includes('paragraphs');
   if (reads && isObj(c) && Array.isArray(c.paragraphs) && c.paragraphs.length && !rulingOf(c) && HAS_RULING.test(String(out.celex ?? ''))) {
@@ -487,6 +494,8 @@ export function shapeSearchResult(r: unknown): Obj {
     // 24 codes per hit is a lot of tokens for "all of them".
     languages: langs.length && langs.length < ALL_LANGS ? langs.join(',') : undefined,
     url: r.url,
+    matchedActNumber: r.matchedActNumber,
+    matchedActName: r.matchedActName,
     ...Object.fromEntries(CONSOLIDATION_KEYS.map((k) => [k, r[k]])),
   });
 }
@@ -500,6 +509,8 @@ export function shapeSearch(res: LexResponse<Json>): Obj {
     pagesFetched: b.pagesFetched,
     resultCount: results.length,
     results,
+    matched: b.matched,
+    matchedLanguage: b.matchedLanguage,
     hint: b.hint,
     truncated: b.truncated,
     truncatedReason: b.truncatedReason,
@@ -541,6 +552,7 @@ const CASE_ANALYTICS = [
 export function shapeCaseLawHit(r: unknown): Obj {
   if (!isObj(r)) return {};
   const md = isObj(r.metadata) ? r.metadata : {};
+  const ruling = isObj(r.ruling) && typeof r.ruling.text === 'string' && r.ruling.text.trim() ? r.ruling : undefined;
   const out: Obj = {
     celex: md.celex_id,
     documentType: md.document_type,
@@ -553,9 +565,14 @@ export function shapeCaseLawHit(r: unknown): Obj {
     parties: r.parties,
     language: r.language && r.language !== 'en' ? r.language : undefined,
     paragraph: md.paragraph_number,
+    // The Court's own ruling (API 4.2.0) instead of the model-written summary, which can contradict it.
+    ruling: ruling?.text,
+    rulingLanguage: ruling && ruling.language !== (r.language ?? 'en') ? ruling.language : undefined,
+    rulingNote: ruling?.truncated === true ? 'Cut: lex_get_document with include ["operativePart"] has the whole ruling.' : undefined,
     // `snippet` is the head of `summary` when one exists — send one, not both.
-    summary: r.summary,
-    snippet: r.summary ? undefined : r.snippet,
+    summary: ruling ? undefined : r.summary,
+    summaryNote: !ruling && r.summary ? 'Written by a model and can be wrong: read the decision before relying on it.' : undefined,
+    snippet: ruling || r.summary ? undefined : r.snippet,
     text: r.text,
     sourceUrl: sourceUrlOf(r.provenance),
   };
@@ -563,12 +580,42 @@ export function shapeCaseLawHit(r: unknown): Obj {
   return compact(out);
 }
 
-export function shapeCaseLaw(res: LexResponse<Json>): Obj {
+/** The documents of one case share the register number in their CELEX: 62017CJ0055, 62017CC0055, 62017CJ0055_SUM. */
+const caseKey = (celex: unknown): string | undefined => {
+  const m = /^6(\d{4})([CTF])([A-Z])(\d{4}(?:\(\d+\))?)/.exec(String(celex ?? ''));
+  // Opinions of the Court (V, X) have a register of their own: Opinion 1/17 is not Case C-1/17.
+  return m ? `${m[1]}${m[2]}${/[VX]/.test(m[3]) ? m[3] : ''}${m[4]}` : undefined;
+};
+/** The judgment speaks for its case, then the order, then the rest: opinions and summaries. */
+const caseRank = (celex: unknown): number => {
+  const c = String(celex ?? '');
+  return c.includes('_') ? 3 : /^6\d{4}[CTF]J/.test(c) ? 0 : /^6\d{4}[CTF][OBDV]/.test(c) ? 1 : 2;
+};
+
+/** One result per case, in the order of its best document; the others are named under it. */
+function groupByCase(hits: Obj[]): Obj[] {
+  const cases = new Map<string, Obj[]>();
+  hits.forEach((h, i) => {
+    const key = caseKey(h.celex) ?? `#${i}`;
+    cases.set(key, [...(cases.get(key) ?? []), h]);
+  });
+  return [...cases.values()].map((docs) => {
+    const [main, ...others] = [...docs].sort((x, y) => caseRank(x.celex) - caseRank(y.celex));
+    return compact({ ...main, sameCase: others.length ? others.map((o) => compact({ celex: o.celex, documentType: o.documentType, score: o.score })) : undefined });
+  });
+}
+
+/** Names an act or an article: meaning-based search ranks such numbers poorly. */
+const CITES_AN_ACT = /\b\d{2,4}\/\d{1,4}\b|\b3\d{4}[RLD]\d{4}\b/;
+const CITES_NOTE = 'Numbers of acts and articles count for little in this search. For the cases on an act, call lex_cited_by with its CELEX, or describe the issue in words.';
+
+export function shapeCaseLaw(res: LexResponse<Json>, limit = Infinity, query = ''): Obj {
   const b = res.body;
-  const results = Array.isArray(b.results) ? b.results.map(shapeCaseLawHit) : [];
+  const results = groupByCase((Array.isArray(b.results) ? b.results : []).map(shapeCaseLawHit)).slice(0, limit);
   return compact({
     resultCount: results.length,
     results,
+    note: CITES_AN_ACT.test(query.replace(/\b[CTF][-‑]\d+\/\d+/g, '')) ? CITES_NOTE : undefined,
     hint: b.hint,
     hyde: b.hyde,
   });
@@ -1000,6 +1047,8 @@ function shapeMeasure(m: Obj): Obj {
       celex: m.cellar.celex,
       dateDocument: m.cellar.dateDocument,
       dateNotification: m.cellar.dateNotification,
+      // Said only when true: the date is older than the act.
+      notifiedBeforeAct: m.cellar.notifiedBeforeAct === true ? true : undefined,
       entryIntoForce: m.cellar.entryIntoForce,
     })
     : undefined;
@@ -1052,17 +1101,18 @@ export function shapeTransposition(res: LexResponse<Json>, limit: number, offset
       }
       index++;
     }
-    return compact({ jurisdiction: c.jurisdiction, live: c.live, counts: c.counts, measures: shown });
+    return compact({ jurisdiction: c.jurisdiction, live: c.live, counts: c.counts, checkedAt: c.checkedAt, measures: shown });
   });
   const total = index;
-  const doc = isObj(b.document) ? compact({ ...nodeFields(b.document), title: b.document.title }) : undefined;
+  const doc = isObj(b.document) ? compact({ ...nodeFields(b.document), title: b.document.title, exists: b.document.exists }) : undefined;
   const out: Obj = compact({
     document: doc,
+    notFound: doc?.exists === false ? `No act has the number ${String((doc as Obj).celex ?? '')}: it is in neither LexAPI nor the Publications Office's register. Check the number; the empty list says nothing about transposition.` : undefined,
     note: b.note,
     includeNational: b.includeNational,
     termsRequired: b.termsRequired,
     source: b.source,
-    truncated: b.truncated,
+    truncated: b.truncated === true || offset + returned < total,
     jurisdictions,
   });
   out.shown = { offset, returned, total };

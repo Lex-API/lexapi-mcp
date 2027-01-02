@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { runTool, SERVER_INSTRUCTIONS } from '../src/server.js';
-import { selectTools, tools, type ToolDef } from '../src/tools.js';
+import { inputSchemaOf, selectTools, tools, type ToolDef } from '../src/tools.js';
 import { clientWith, fakeDocument, parseText } from './helpers.js';
 
 const byName = Object.fromEntries(tools.map((t) => [t.name, t])) as Record<string, ToolDef>;
@@ -89,7 +89,7 @@ describe('tool catalogue', () => {
 });
 
 describe('input validation', () => {
-  const ok = (name: string, args: unknown) => z.object(byName[name].inputSchema).safeParse(args).success;
+  const ok = (name: string, args: unknown) => inputSchemaOf(byName[name]).safeParse(args).success;
 
   it('accepts consolidated, corrigendum and lower-case CELEX numbers (v0.2 rejected the first two)', () => {
     expect(ok('lex_get_document', { celexNumber: '02016R0679-20180524' })).toBe(true);
@@ -126,6 +126,11 @@ describe('input validation', () => {
     expect(ok('lex_semantic_case_law', { query: 'data transfers', filters: { dateFrom: '2020-01-01' } })).toBe(false);
     expect(ok('lex_semantic_legislation', { query: 'own funds', filters: { language: 'de' } })).toBe(true);
     expect(ok('lex_semantic_legislation', { query: 'own funds', filters: { documentType: 'regulation' } })).toBe(false);
+  });
+
+  it('a parameter no tool has is an error at the top level too', () => {
+    expect(ok('lex_semantic_case_law', { query: 'data transfers', date_to: '2024-12-31' })).toBe(false);
+    for (const t of tools) expect(inputSchemaOf(t).safeParse({ notAParameter: 1 }).error?.issues.map((i) => i.code), t.name).toContain('unrecognized_keys');
   });
 
   it('every parameter has a description', () => {
@@ -478,6 +483,35 @@ describe('lex_semantic_legislation', () => {
 });
 
 describe('lex_semantic_case_law', () => {
+  it('one result per case: the judgment, with its opinion and summary named under it', async () => {
+    const row = (celex: string, score: number) => ({ score, language: 'en', metadata: { celex_id: celex, document_type: 'x' } });
+    const { calls, data } = await call('lex_semantic_case_law', { query: 'recording of working time', limit: 2, min_score: 0.6 }, () => ({
+      body: { success: true, results: [row('62017CC0055', 0.9), row('62021CJ0396_SUM', 0.85), row('62017CJ0055', 0.8), row('62021CJ0396', 0.7), row('62020CJ0001', 0.65)] },
+    }));
+    expect(calls[0].body).toMatchObject({ limit: 6, min_score: 0.6 });
+    expect(data.results.map((r: { celex: string }) => r.celex)).toEqual(['62017CJ0055', '62021CJ0396']);
+    expect(data.results[0]).toMatchObject({ score: 0.8, sameCase: [{ celex: '62017CC0055', score: 0.9 }] });
+    expect(data.resultCount).toBe(2);
+    expect(data).not.toHaveProperty('note');
+  });
+
+  it('full texts are not asked for beyond limit; a query that cites an act is told about lex_cited_by', async () => {
+    const ask = (args: Record<string, unknown>) => call('lex_semantic_case_law', args, () => ({ body: { success: true, results: [] } }));
+    expect((await ask({ query: 'passenger rights', limit: 4, include: ['text'] })).calls[0].body).toMatchObject({ limit: 4 });
+    expect((await ask({ query: 'Article 12(2) Directive 2015/2302 termination fee' })).data.note).toMatch(/lex_cited_by/);
+    expect((await ask({ query: 'the rule of C-311/18 on transfers' })).data).not.toHaveProperty('note');
+  });
+
+  it('the ruling takes the place of the model-written summary', async () => {
+    const hit = (ruling: unknown) => ({ body: { success: true, results: [{ score: 0.8, language: 'fr', summary: 'Infringement alone can suffice.', snippet: 'Infringement alone', ruling, metadata: { celex_id: '62021CJ0687' } }] } });
+    const ask = async (ruling: unknown) => (await call('lex_semantic_case_law', { query: 'GDPR damages' }, () => hit(ruling))).data.results[0];
+    const held = await ask({ text: 'On those grounds, the Court hereby rules: …', language: 'en', truncated: true });
+    expect(held).toMatchObject({ ruling: 'On those grounds, the Court hereby rules: …', rulingLanguage: 'en', rulingNote: expect.stringMatching(/operativePart/) });
+    for (const k of ['summary', 'summaryNote', 'snippet']) expect(held).not.toHaveProperty(k);
+    expect(await ask({ text: 'Dit pour droit', language: 'fr' })).not.toHaveProperty('rulingLanguage');
+    for (const none of [undefined, { text: ' ' }, 'x']) expect(await ask(none)).toMatchObject({ summary: 'Infringement alone can suffice.', summaryNote: expect.any(String) });
+  });
+
   it('forwards hyde, language, include and typed filters; drops snapshot ids and duplicate snippet', async () => {
     const { calls, data } = await call('lex_semantic_case_law', {
       query: 'credit scoring article 22', hyde: true, language: 'fr', filters: { court: 'Court of Justice', date_from: '2020-01-01' },
@@ -494,12 +528,13 @@ describe('lex_semantic_case_law', () => {
     }));
     expect(calls[0].url.pathname).toBe('/api/v1/search/semantic');
     expect(calls[0].body).toEqual({
-      query: 'credit scoring article 22', limit: 10, language: 'fr', hyde: true,
+      query: 'credit scoring article 22', limit: 30, min_score: 0.5, language: 'fr', hyde: true,
       filters: { court: 'Court of Justice', date_from: '2020-01-01' },
     });
     expect(data.results[0]).toEqual({
       celex: '62021CJ0634', documentType: 'judgment', score: 0.764, case_name: 'SCHUFA', case_number: 'C-634/21',
       ecli: 'ECLI:EU:C:2023:957', court: 'Court of Justice', decision_date: '2023-12-07', summary: 'The Court held …', outcome: 'upheld',
+      summaryNote: expect.stringMatching(/^Written by a model/),
     });
     expect(data.hyde).toBe(true);
     expect(data).not.toHaveProperty('hypotheticalDocument');
@@ -638,6 +673,21 @@ describe('identity, versions, info, export', () => {
     expect(calls[0].body).toEqual({ identifier: 'ECLI:EU:C:2020:559' });
     expect(data.celex).toBe('62018CJ0311');
     expect(data).not.toHaveProperty('subscription');
+  });
+
+  it('a number that names no document: lex_resolve gives no links, lex_transposition says it is not found', async () => {
+    const answer = (exists: unknown) => () => ({ body: { success: true, identifier: '32014R1987', identifierType: 'celex', resolvedVia: 'celex', verified: false, exists, celex: '32014R1987', urls: { html: 'https://eur-lex.europa.eu/x' } } });
+    const none = (await call('lex_resolve', { identifier: '32014R1987' }, answer(false))).data;
+    expect(none).toMatchObject({ celex: '32014R1987', exists: false, note: expect.stringMatching(/No document has the number 32014R1987/) });
+    expect(none).not.toHaveProperty('urls');
+    for (const exists of [true, null, undefined]) {
+      const { data } = await call('lex_resolve', { identifier: '32014R1987' }, answer(exists));
+      expect(data).toHaveProperty('urls');
+      expect(data).not.toHaveProperty('note');
+    }
+    const measures = (exists: unknown) => () => ({ body: { success: true, document: { id: '32017L0746', celexNumber: '32017L0746', jurisdiction: 'EU', documentKind: 'act', title: null, exists }, jurisdictions: [], truncated: false } });
+    expect((await call('lex_transposition', { celexNumber: '32017L0746' }, measures(false))).data).toMatchObject({ document: { exists: false }, notFound: expect.stringMatching(/No act has the number 32017L0746/) });
+    expect((await call('lex_transposition', { celexNumber: '32017L0746' }, measures(true))).data).not.toHaveProperty('notFound');
   });
 
   it('lex_get_document_version: by date or version, exactly one', async () => {

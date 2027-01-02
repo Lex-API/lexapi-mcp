@@ -278,8 +278,6 @@ export interface ToolDef {
   /** The description shown to an OAuth connection without lex:read, when `description` names a read tool. */
   withoutReadDescription?: string;
   inputSchema: z.ZodRawShape;
-  /** Parameters outside inputSchema are a validation error (otherwise they are dropped). */
-  strict?: boolean;
   annotations: ToolAnnotations;
   /** Not read-only (webhooks, citation extraction). Hidden when LEXAPI_MCP_READ_ONLY is set. */
   write?: boolean;
@@ -407,6 +405,14 @@ function contentOpts(a: DocArgs, budget?: number) {
 }
 
 // ── Tools ─────────────────────────────────────────────────────────────
+/**
+ * The floor sent when the caller sets none. The API's own default (0.7) fits
+ * English full sentences: a right hit for a question in another language often
+ * scores 0.55–0.65, and the list came back with one or two entries. An agent
+ * reads the scores, and can judge the weaker ones.
+ */
+const SEMANTIC_FLOOR = 0.5;
+
 export const tools: ToolDef[] = [
   // ── Account ─────────────────────────────────────────────────────────
   {
@@ -440,7 +446,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Check a citation against the source',
     description:
-      'Look a citation up: whether the document exists, its canonical id, title and link, whether a given article is in its text, and whether the act is in force today. Takes a CELEX, EUR-Lex URL, ELI or ECLI, or a national document id. exists, inForce and article.found are "unknown" when the check could not be made, which does not mean that the document or article does not exist; notChecked lists what could not be checked and why. A case number that is not found is "unknown" too: joined cases have the number of the first; the note says how to search for it. article.found: true shows that the article unit is in the text compared, not that the citation supports a claim. inForce does not cover amendments and is not recorded for many acts. The article is looked up in the identified text (the act as published, unless a consolidated CELEX is given). For an EU act (CELEX sector 3), consolidationStatus says whether a newer consolidated version exists; "not_reported" means that the API did not say, not that none exists. A national result carries attribution, which must be kept with republished content (Terms). Cost: 1 credit to resolve a URL, ELI or ECLI (a CELEX only with a tag such as _SUM, or cut short), plus one read: 1 credit from the corpus, 4 via the Publications Office, 5 live; an article that is not matched can cost a second read. A national id: 1 credit. At most 11 credits.',
+      'Look a citation up: whether the document exists, its id, title and link, whether an article is in its text, and whether the act is in force today. Takes a CELEX, EUR-Lex URL, ELI or ECLI, or a national document id. exists, inForce and article.found are "unknown" when the check could not be made, which does not mean that the document or article does not exist; notChecked lists what was not checked and why. A case number that is not found is "unknown" too: joined cases have the number of the first; the note says how to search for it. article.found: true shows that the article unit is in the text compared, not that the citation supports a claim. inForce does not cover amendments and is not recorded for many acts. The article is looked up in the identified text or, if an act has a newer version, in that for date (default today): see checkedIn; found: false with foundAsPublished: true = deleted or renumbered. For an EU act (CELEX sector 3), consolidationStatus says whether a newer consolidated version exists; "not_reported" means that the API did not say, not that none exists. Keep a national result\'s attribution with republished content (Terms). Cost: 1 credit to resolve a URL, ELI or ECLI (a CELEX only with a tag such as _SUM, or cut short), plus one read: 1 credit from the corpus, 4 via the Publications Office, 5 live; an article that is not matched can cost a second read, the version for date another. A national id: 1 credit. At most 16 credits.',
     inputSchema: {
       identifier: z.string().trim().min(3).max(2000).describe('CELEX, EUR-Lex URL, ELI URI or ECLI, or a national document id such as "AT-NOR-12345".'),
       article: oneArticle('Also look this article up among the text\'s article units: "17", "Art. 17", "Article 17(1)" (a paragraph or point is not checked); for a national id, the unit number as the source writes it, e.g. "§ 17".'),
@@ -494,7 +500,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Search EUR-Lex',
     description:
-      'Structured EUR-Lex search: keywords plus filters (dates, type, author, procedure, collection) → CELEX numbers, titles, dates (the full text is read with lex_get_document). Matching is literal and works best with 1–3 distinctive terms; lex_semantic_legislation / lex_semantic_case_law search by meaning. Cost: 3 credits per result page (~10 results; unfetched pages refunded).',
+      'Structured EUR-Lex search: keywords plus filters (dates, type, author, procedure, collection) → CELEX numbers, titles, dates (the full text is read with lex_get_document). The query is matched as one phrase, else by all its words (matched: all-words), and works best with 1–3 distinctive terms; an act\'s number or short name puts the act first; lex_semantic_legislation / lex_semantic_case_law search by meaning. Cost: 3 credits per result page (~10 results; unfetched pages refunded).',
     inputSchema: {
       query: z.string().max(1000).optional().describe('Search text. Quotes force an exact phrase. "*" = no text constraint (filter-only search).'),
       textScope: z.enum(['title', 'text', 'title-text', 'any']).optional().describe('Where the text must match (API default title-text).'),
@@ -507,7 +513,7 @@ export const tools: ToolDef[] = [
       procedure: oneOrMany(PROCEDURES, 'Legislative procedure(s).').optional(),
       domain: z.enum(['EU_LAW', 'NATIONAL_LAW', 'ALL']).optional().describe(`EUR-Lex collection. ${NATIONAL_DOMAIN_NOTE}`),
       subdomain: oneOrMany(SUBDOMAINS, 'EUR-Lex sub-collection(s), e.g. "case-law", "legislation", "consolidated"; the national case-law value is EUR-Lex\'s own collection, not the lex_national_* tools.').optional(),
-      language: lang('Result language (default en).').optional(),
+      language: lang('Language of the titles; the words are looked for in it and in English (default en).').optional(),
       maxPages: z.number().int().min(1).max(100).default(1).describe('Result pages to fetch (3 credits each; clamped to the plan\'s maxPages, see lex_info). More pages help when a tight date filter reports postFilteredBy "date".'),
       fresh: z.boolean().optional().describe('Bypass the 60-minute result cache.'),
     },
@@ -545,7 +551,7 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Resolve a legal identifier to CELEX',
     description:
-      'Turn a EUR-Lex URL, an ELI URI, an ECLI (e.g. ECLI:EU:C:2020:559) or a bare CELEX into the canonical CELEX number plus EUR-Lex links. celex: null with a reason means that none was established. ECLIs resolve only for case law in the LexAPI corpus. resolvedVia: celex, url, ecli-corpus, eli-corpus, eli-cellar (Publications Office register) or eli (derived from the ELI pattern, unverified). verified: false is normal for a CELEX in its usual form, bare or in a URL, which is not looked up. Cost: 1 credit.',
+      'Turn a EUR-Lex URL, an ELI URI, an ECLI (e.g. ECLI:EU:C:2020:559) or a bare CELEX into the canonical CELEX number plus EUR-Lex links. celex: null with a reason means that none was established. ECLIs resolve only for case law in the LexAPI corpus. resolvedVia: celex, url, ecli-corpus, eli-corpus, eli-cellar (Publications Office) or eli (from the ELI pattern, unverified). exists: false = no such document; null or absent = not checked. verified: false = only read off the identifier. Cost: 1 credit.',
     inputSchema: {
       identifier: z.string().trim().min(3).max(2000).describe('CELEX, EUR-Lex URL, ELI URI or ECLI.'),
     },
@@ -553,7 +559,13 @@ export const tools: ToolDef[] = [
     handler: async (a, client) => {
       try {
         const res = await client.resolve({ identifier: a.identifier });
-        return withNotice(res, stripEnvelope(res.body));
+        const b = stripEnvelope(res.body);
+        // Links to a document that does not exist read like proof that it does.
+        if (b.exists === false) {
+          delete b.urls;
+          b.note = `No document has the number ${String(b.celex)}: it is in neither LexAPI nor the Publications Office's register. Do not cite it; check the number (lex_search finds documents by title).`;
+        }
+        return withNotice(res, b);
       } catch (err) {
         // The API's own NOT_FOUND is an answer: no CELEX, and its message says why.
         if (!(err instanceof LexAPIError) || err.status !== 404 || routeMissing(err)) throw err;
@@ -703,7 +715,6 @@ export const tools: ToolDef[] = [
       provision: z.string().trim().min(1).max(40).optional().describe('One whole article ("art_5", "5", "6a"), an annex by the numeral or letter in its heading ("anx_III"), or recitals ("rct_26", "rct_26-28"; at most 50). Paragraphs and points are not addressable. Omitted: the version only.'),
       language: lang('Language of the text (default en).').optional(),
     },
-    strict: true,
     annotations: READ,
     handler: async (a, client) => {
       const res = await client.legislationAsOf(compact({
@@ -815,7 +826,7 @@ export const tools: ToolDef[] = [
       asOf: isoDate('Date (YYYY-MM-DD, 1952-01-01 to today (UTC)). Resolved hits (asOfResolved: true, asOfVersion) carry the version listed for that date, which does not say whether a provision applied then. Unresolved hits keep the indexed text with an asOfReason, explained in asOfCaveat. Omitted: the indexed texts as they are (the act as published, or its latest consolidated version where indexed).').optional(),
       wording: wording('"exact" (default): the indexed texts. "current": each hit in the version of its act for today; an unresolved hit has no text (asOfReason). Not with asOf.'),
       limit: z.number().int().min(1).max(50).default(10).describe('Max hits (plan cap: FREE 10, STARTER 20, higher 50). Merged consolidated/base duplicates can make a page shorter.'),
-      min_score: z.number().min(0).max(1).optional().describe('Similarity floor. Default ≈0.7 server-side; a lower value (e.g. 0.5) returns more hits, 0 disables it.'),
+      min_score: z.number().min(0).max(1).optional().describe('Similarity floor (default 0.5; 0 disables it).'),
       language: z.enum(SEMANTIC_LANGUAGES).optional().describe('Preferred language of the text (default en); acts without it come back in another language, labelled.'),
       include: z.array(z.literal('text')).optional().describe('["text"] returns the full matched article text instead of a ~600-character snippet.'),
       filters: z.object({
@@ -831,7 +842,7 @@ export const tools: ToolDef[] = [
         asOf: a.asOf,
         wording: a.wording,
         limit: a.limit,
-        min_score: a.min_score,
+        min_score: a.min_score ?? SEMANTIC_FLOOR,
         language: a.language,
         include: a.include,
         filters: a.filters,
@@ -845,11 +856,11 @@ export const tools: ToolDef[] = [
     scope: SCOPE_READ,
     title: 'Semantic search over EU case law',
     description:
-      'Find CJEU / General Court judgments, orders and AG opinions by meaning. Returns cases with celex (the id works with lex_get_document), case number, ECLI, court, date, score and a summary. Cost: 5 credits (15 with hyde, refunded to 5 if it falls back). Leave hyde off unless a short keyword query returns little.',
+      'Find CJEU / General Court judgments, orders and AG opinions by meaning. Returns cases with celex (for lex_get_document), case number, ECLI, court, date, score and the ruling (if not held: a model-written summary). Cost: 5 credits (15 with hyde, refunded to 5 if it falls back). Use hyde only when a keyword query returns little.',
     inputSchema: {
       query: z.string().trim().min(3).max(1000).describe('Natural-language question or description of the legal issue.'),
       limit: z.number().int().min(1).max(100).default(10).describe('Max cases (plan cap: FREE 10, STARTER 20, PROFESSIONAL 50, higher 100). One result per case.'),
-      min_score: z.number().min(0).max(1).optional().describe('Similarity floor. Default ≈0.7 server-side; a lower value (e.g. 0.5) returns more hits, 0 disables it.'),
+      min_score: z.number().min(0).max(1).optional().describe('Similarity floor (default 0.5; 0 disables it).'),
       language: z.enum(SEMANTIC_LANGUAGES).optional().describe('Preferred language (default en).'),
       hyde: z.boolean().optional().describe('LLM rewriting of a terse keyword query for better recall (+1–3 s; 15 credits).'),
       include: z.array(z.literal('text')).optional().describe('["text"] returns each judgment\'s full text (large; bounded by maxChars).'),
@@ -867,14 +878,16 @@ export const tools: ToolDef[] = [
     handler: async (a, client) => {
       const res = await client.semanticCaseLaw(compact({
         query: a.query,
-        limit: a.limit,
-        min_score: a.min_score,
+        // A case can take several hits (judgment, opinion, summary): ask for
+        // more, show `limit` cases. Not with full texts, which are large.
+        limit: a.include?.length ? a.limit : Math.min(100, (a.limit as number) * 3),
+        min_score: a.min_score ?? SEMANTIC_FLOOR,
         language: a.language,
         hyde: a.hyde,
         include: a.include,
         filters: a.filters,
       }));
-      return withNotice(res, budgetHitTexts(shapeCaseLaw(res), a.maxChars ?? 40_000));
+      return withNotice(res, budgetHitTexts(shapeCaseLaw(res, a.limit, a.query), a.maxChars ?? 40_000));
     },
   },
 
@@ -1531,9 +1544,13 @@ export interface SelectToolsOptions {
   scopes?: ReadonlySet<ToolScope>;
 }
 
-/** The schema a tool's arguments are validated with. */
+/**
+ * The schema a tool's arguments are validated with. A parameter it does not
+ * have is an error: dropped in silence, a filter in the wrong place (date_to
+ * outside `filters`) looked as if it had been applied.
+ */
 export function inputSchemaOf(tool: ToolDef) {
-  return tool.strict ? z.strictObject(tool.inputSchema) : z.object(tool.inputSchema);
+  return z.strictObject(tool.inputSchema);
 }
 
 export function selectTools(opts: SelectToolsOptions = {}): ToolDef[] {
