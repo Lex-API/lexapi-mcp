@@ -483,6 +483,25 @@ describe('lex_semantic_legislation', () => {
 });
 
 describe('lex_semantic_case_law', () => {
+  it('one result per case: the judgment, with its opinion and summary named under it', async () => {
+    const row = (celex: string, score: number) => ({ score, language: 'en', metadata: { celex_id: celex, document_type: 'x' } });
+    const { calls, data } = await call('lex_semantic_case_law', { query: 'recording of working time', limit: 2, min_score: 0.6 }, () => ({
+      body: { success: true, results: [row('62017CC0055', 0.9), row('62021CJ0396_SUM', 0.85), row('62017CJ0055', 0.8), row('62021CJ0396', 0.7), row('62020CJ0001', 0.65)] },
+    }));
+    expect(calls[0].body).toMatchObject({ limit: 6, min_score: 0.6 });
+    expect(data.results.map((r: { celex: string }) => r.celex)).toEqual(['62017CJ0055', '62021CJ0396']);
+    expect(data.results[0]).toMatchObject({ score: 0.8, sameCase: [{ celex: '62017CC0055', score: 0.9 }] });
+    expect(data.resultCount).toBe(2);
+    expect(data).not.toHaveProperty('note');
+  });
+
+  it('full texts are not asked for beyond limit; a query that cites an act is told about lex_cited_by', async () => {
+    const ask = (args: Record<string, unknown>) => call('lex_semantic_case_law', args, () => ({ body: { success: true, results: [] } }));
+    expect((await ask({ query: 'passenger rights', limit: 4, include: ['text'] })).calls[0].body).toMatchObject({ limit: 4 });
+    expect((await ask({ query: 'Article 12(2) Directive 2015/2302 termination fee' })).data.note).toMatch(/lex_cited_by/);
+    expect((await ask({ query: 'the rule of C-311/18 on transfers' })).data).not.toHaveProperty('note');
+  });
+
   it('the ruling takes the place of the model-written summary', async () => {
     const hit = (ruling: unknown) => ({ body: { success: true, results: [{ score: 0.8, language: 'fr', summary: 'Infringement alone can suffice.', snippet: 'Infringement alone', ruling, metadata: { celex_id: '62021CJ0687' } }] } });
     const ask = async (ruling: unknown) => (await call('lex_semantic_case_law', { query: 'GDPR damages' }, () => hit(ruling))).data.results[0];
@@ -509,7 +528,7 @@ describe('lex_semantic_case_law', () => {
     }));
     expect(calls[0].url.pathname).toBe('/api/v1/search/semantic');
     expect(calls[0].body).toEqual({
-      query: 'credit scoring article 22', limit: 10, language: 'fr', hyde: true,
+      query: 'credit scoring article 22', limit: 30, min_score: 0.5, language: 'fr', hyde: true,
       filters: { court: 'Court of Justice', date_from: '2020-01-01' },
     });
     expect(data.results[0]).toEqual({

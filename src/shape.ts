@@ -108,12 +108,12 @@ export const IN_FORCE_KEYS = ['inForce', 'notInForceReason', 'endOfValidity', 'e
 
 // Which act repeals it, and the correction notices for the text (API 4.1.0).
 // An act can have `repeal` and `inForce: true`.
-const NOTE_KEYS = ['repeal', 'corrigenda'] as const;
+const NOTE_KEYS = ['repeal', 'annulment', 'corrigenda'] as const;
 
 /** The in-force and repeal fields an API object carries, as they are ({} when it has none). */
 export function inForceFields(o: Obj): Obj {
   const out: Obj = {};
-  for (const k of [...IN_FORCE_KEYS, 'repeal']) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
+  for (const k of [...IN_FORCE_KEYS, 'repeal', 'annulment']) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
   return out;
 }
 
@@ -464,6 +464,10 @@ export function shapeDocument(doc: unknown, headers: LexResponse['headers'], opt
   if (content) out.content = content;
   if (note) out.note = note;
   // Paragraphs end at the costs: without the ruling beside them, say that it is missing.
+  // A part asked for that the text does not have: say so, never an empty object alone.
+  if (opts.include?.length && isObj(content) && !Object.keys(content).length && !note) {
+    out.note = `LexAPI has no ${opts.include.join(' or ')} for this document in this language. They may be in the text without being marked as such: read include ["fullText"].`;
+  }
   const c = doc.content;
   const reads = !opts.include?.length || opts.include.includes('paragraphs');
   if (reads && isObj(c) && Array.isArray(c.paragraphs) && c.paragraphs.length && !rulingOf(c) && HAS_RULING.test(String(out.celex ?? ''))) {
@@ -569,12 +573,41 @@ export function shapeCaseLawHit(r: unknown): Obj {
   return compact(out);
 }
 
-export function shapeCaseLaw(res: LexResponse<Json>): Obj {
+/** The documents of one case share the register number in their CELEX: 62017CJ0055, 62017CC0055, 62017CJ0055_SUM. */
+const caseKey = (celex: unknown): string | undefined => {
+  const m = /^6(\d{4})([CTF])[A-Z](\d{4}(?:\(\d+\))?)/.exec(String(celex ?? ''));
+  return m ? `${m[1]}${m[2]}${m[3]}` : undefined;
+};
+/** The judgment speaks for its case, then the order, then the rest: opinions and summaries. */
+const caseRank = (celex: unknown): number => {
+  const c = String(celex ?? '');
+  return c.includes('_') ? 3 : /^6\d{4}[CTF]J/.test(c) ? 0 : /^6\d{4}[CTF][OBDV]/.test(c) ? 1 : 2;
+};
+
+/** One result per case, in the order of its best document; the others are named under it. */
+function groupByCase(hits: Obj[]): Obj[] {
+  const cases = new Map<string, Obj[]>();
+  hits.forEach((h, i) => {
+    const key = caseKey(h.celex) ?? `#${i}`;
+    cases.set(key, [...(cases.get(key) ?? []), h]);
+  });
+  return [...cases.values()].map((docs) => {
+    const [main, ...others] = [...docs].sort((x, y) => caseRank(x.celex) - caseRank(y.celex));
+    return compact({ ...main, sameCase: others.length ? others.map((o) => compact({ celex: o.celex, documentType: o.documentType, score: o.score })) : undefined });
+  });
+}
+
+/** Names an act or an article: meaning-based search ranks such numbers poorly. */
+const CITES_AN_ACT = /\b\d{2,4}\/\d{1,4}\b|\b3\d{4}[RLD]\d{4}\b/;
+const CITES_NOTE = 'Numbers of acts and articles count for little in this search. For the cases on an act, call lex_cited_by with its CELEX, or describe the issue in words.';
+
+export function shapeCaseLaw(res: LexResponse<Json>, limit = Infinity, query = ''): Obj {
   const b = res.body;
-  const results = Array.isArray(b.results) ? b.results.map(shapeCaseLawHit) : [];
+  const results = groupByCase((Array.isArray(b.results) ? b.results : []).map(shapeCaseLawHit)).slice(0, limit);
   return compact({
     resultCount: results.length,
     results,
+    note: CITES_AN_ACT.test(query.replace(/\b[CTF][-‑]\d+\/\d+/g, '')) ? CITES_NOTE : undefined,
     hint: b.hint,
     hyde: b.hyde,
   });
@@ -1006,6 +1039,8 @@ function shapeMeasure(m: Obj): Obj {
       celex: m.cellar.celex,
       dateDocument: m.cellar.dateDocument,
       dateNotification: m.cellar.dateNotification,
+      // Said only when true: the date is older than the act.
+      notifiedBeforeAct: m.cellar.notifiedBeforeAct === true ? true : undefined,
       entryIntoForce: m.cellar.entryIntoForce,
     })
     : undefined;
@@ -1058,7 +1093,7 @@ export function shapeTransposition(res: LexResponse<Json>, limit: number, offset
       }
       index++;
     }
-    return compact({ jurisdiction: c.jurisdiction, live: c.live, counts: c.counts, measures: shown });
+    return compact({ jurisdiction: c.jurisdiction, live: c.live, counts: c.counts, checkedAt: c.checkedAt, measures: shown });
   });
   const total = index;
   const doc = isObj(b.document) ? compact({ ...nodeFields(b.document), title: b.document.title, exists: b.document.exists }) : undefined;
@@ -1069,7 +1104,7 @@ export function shapeTransposition(res: LexResponse<Json>, limit: number, offset
     includeNational: b.includeNational,
     termsRequired: b.termsRequired,
     source: b.source,
-    truncated: b.truncated,
+    truncated: b.truncated === true || offset + returned < total,
     jurisdictions,
   });
   out.shown = { offset, returned, total };

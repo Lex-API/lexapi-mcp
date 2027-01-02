@@ -8,7 +8,14 @@ All notable changes to `@lexapi/mcp`. Versions follow [semver](https://semver.or
 - `lex_check_citation` looks an article up in the version of the act for `date` (default today) when a newer version exists. An article deleted or renumbered since is `found: false` with `foundAsPublished: true`, and an inserted one is found. It costs 1–5 credits more; at most 16 in all.
 - A parameter that a tool does not have is an error. Before, it was dropped without a word, so `date_to` beside `filters` looked as if it had been applied.
 
+- `lex_semantic_case_law` shows one result per case: the judgment, with its opinion or summary named in `sameCase`. `limit` counts cases.
+- `lex_semantic_case_law` and `lex_semantic_legislation` send a similarity floor of 0.5 when `min_score` is not set (before: 0.7, set by the API). Questions in other languages than English got one or two results.
+- `lex_act_history` lists acts that only supplement the act in `supplementedBy`, and every correction notice under `corrigenda`.
+- `lex_transposition`: `truncated` is true also when the page holds only a part of the measures.
+
 ### Added
+- `annulment` (the judgments that declared an act void or invalid) on documents, metadata and search hits; `checkedAt` and `notifiedBeforeAct` in `lex_transposition` (LexAPI API 4.2.0 or later).
+- A note when the part asked for with `include` is not in the text.
 - `lex_semantic_case_law` returns the Court's own `ruling` instead of the model-written summary (LexAPI API 4.2.0 or later). A summary shown without one says that a model wrote it.
 - `lex_resolve` and `lex_transposition` say when a CELEX number names no document (`exists: false`; LexAPI API 4.2.0 or later). `lex_resolve` gives no links then.
 

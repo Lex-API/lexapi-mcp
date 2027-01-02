@@ -330,7 +330,7 @@ function consolidatedPointers(md: Obj): Obj {
 
 /** The API's own statement whether a newer consolidated version exists; {} from an API that does not make one. */
 function consolidationStatusOf(md: Obj): Obj {
-  return compact({ consolidationStatus: md.consolidationStatus, consolidationCheckedAt: md.consolidationCheckedAt, repealNotice: md.repealNotice, repeal: md.repeal, corrigenda: md.corrigenda });
+  return compact({ consolidationStatus: md.consolidationStatus, consolidationCheckedAt: md.consolidationCheckedAt, repealNotice: md.repealNotice, repeal: md.repeal, annulment: md.annulment, corrigenda: md.corrigenda });
 }
 
 /** A date compared with the dates the API returned for a document. */
@@ -1078,8 +1078,8 @@ export async function actHistory(a: HistoryArgs, client: LexAPIClient): Promise<
     const b = edges.res.body;
     for (const g of (Array.isArray(b.citedBy) ? b.citedBy : []).filter(isObj)) {
       const rows = (Array.isArray(g.citations) ? g.citations : []).filter(isObj);
-      const type = CHANGE_TYPES.find((t) => rows.some((r) => r.citationType === t));
       const id = String(g.celexNumber ?? g.id ?? '');
+      const type = /R\(\d+\)$/i.test(id) ? 'corrigendum' : CHANGE_TYPES.find((t) => rows.some((r) => r.citationType === t));
       if (!type || !id) continue;
       changes.push({
         type,
@@ -1154,8 +1154,13 @@ export async function actHistory(a: HistoryArgs, client: LexAPIClient): Promise<
   if (!edges.failure) {
     kept.sort((x, y) => (y.date ?? `${y.celexYear ?? ''}`).localeCompare(x.date ?? `${x.celexYear ?? ''}`) || (x.celex < y.celex ? 1 : -1));
     const lists: Obj = {};
-    for (const t of CHANGE_TYPES) {
-      lists[CHANGE_LISTS[t]] = kept.filter((c) => c.type === t).map((c) => compact({
+    // A delegated act adds to the act and changes none of its text, though the
+    // Publications Office records some as amendments (32026R1770).
+    const supplements = (c: Change) => c.type === 'amendment' && /\bsupplementing\b/i.test(c.title ?? '') && !/\bamend/i.test(c.title ?? '');
+    for (const t of [...CHANGE_TYPES, 'supplement'] as const) {
+      const own = kept.filter((c) => (t === 'supplement' ? supplements(c) : c.type === t && !supplements(c)));
+      if (t === 'supplement' && !own.length) continue;
+      lists[t === 'supplement' ? 'supplementedBy' : CHANGE_LISTS[t]] = own.map((c) => compact({
         celex: c.celex,
         title: c.title,
         date: c.date,

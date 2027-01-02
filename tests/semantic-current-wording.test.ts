@@ -37,7 +37,7 @@ const unresolved = (law_id: string, article_ref: string, asOfReason: string, mor
   law_id, law_title: law_id, article_ref, language: 'en', score: 0.8, inForce: true, asOf: TODAY, asOfResolved: false, asOfReason, ...more,
 });
 const search = (args: Record<string, unknown>, results: unknown[], more = {}) =>
-  call('lex_semantic_legislation', { query: 'AI literacy', ...args }, () => ({ body: { success: true, resultCount: results.length, results, ...more } }));
+  call('lex_semantic_legislation', { query: 'AI literacy', min_score: 0.5, ...args }, () => ({ body: { success: true, resultCount: results.length, results, ...more } }));
 const asked = (results: unknown[]) => search({ wording: 'current' }, results, { asOf: TODAY, asOfSummary: { liveFetches: 1, unresolved: 0 } });
 
 describe('lex_semantic_legislation: is there newer wording', () => {
@@ -61,7 +61,7 @@ describe('lex_semantic_legislation: is there newer wording', () => {
   });
 
   it('lex_research passes them on too', async () => {
-    const { data } = await call('lex_research', { query: 'AI literacy', kinds: ['legislation'] }, () => ({ body: { success: true, results: [indexed] } }));
+    const { data } = await call('lex_research', { query: 'AI literacy', min_score: 0.5, kinds: ['legislation'] }, () => ({ body: { success: true, results: [indexed] } }));
     expect(data.results[0]).toMatchObject({ law_id: '32024R1689', ...newer });
   });
 });
@@ -69,7 +69,7 @@ describe('lex_semantic_legislation: is there newer wording', () => {
 describe('lex_semantic_legislation: wording "current"', () => {
   it('is sent, and a resolved hit names its version', async () => {
     const { calls, data } = await asked([swapped]);
-    expect(calls[0].body).toEqual({ query: 'AI literacy', wording: 'current', limit: 10 });
+    expect(calls[0].body).toEqual({ query: 'AI literacy', min_score: 0.5, wording: 'current', limit: 10 });
     expect(data).toMatchObject({ asOf: TODAY, results: [swapped] });
     expect(data.citing).toMatch(/without legal force/);
     expect(data).not.toHaveProperty('asOfCaveat');

@@ -405,6 +405,14 @@ function contentOpts(a: DocArgs, budget?: number) {
 }
 
 // ── Tools ─────────────────────────────────────────────────────────────
+/**
+ * The floor sent when the caller sets none. The API's own default (0.7) fits
+ * English full sentences: a right hit for a question in another language often
+ * scores 0.55–0.65, and the list came back with one or two entries. An agent
+ * reads the scores, and can judge the weaker ones.
+ */
+const SEMANTIC_FLOOR = 0.5;
+
 export const tools: ToolDef[] = [
   // ── Account ─────────────────────────────────────────────────────────
   {
@@ -818,7 +826,7 @@ export const tools: ToolDef[] = [
       asOf: isoDate('Date (YYYY-MM-DD, 1952-01-01 to today (UTC)). Resolved hits (asOfResolved: true, asOfVersion) carry the version listed for that date, which does not say whether a provision applied then. Unresolved hits keep the indexed text with an asOfReason, explained in asOfCaveat. Omitted: the indexed texts as they are (the act as published, or its latest consolidated version where indexed).').optional(),
       wording: wording('"exact" (default): the indexed texts. "current": each hit in the version of its act for today; an unresolved hit has no text (asOfReason). Not with asOf.'),
       limit: z.number().int().min(1).max(50).default(10).describe('Max hits (plan cap: FREE 10, STARTER 20, higher 50). Merged consolidated/base duplicates can make a page shorter.'),
-      min_score: z.number().min(0).max(1).optional().describe('Similarity floor. Default ≈0.7 server-side; a lower value (e.g. 0.5) returns more hits, 0 disables it.'),
+      min_score: z.number().min(0).max(1).optional().describe('Similarity floor (default 0.5; 0 disables it).'),
       language: z.enum(SEMANTIC_LANGUAGES).optional().describe('Preferred language of the text (default en); acts without it come back in another language, labelled.'),
       include: z.array(z.literal('text')).optional().describe('["text"] returns the full matched article text instead of a ~600-character snippet.'),
       filters: z.object({
@@ -834,7 +842,7 @@ export const tools: ToolDef[] = [
         asOf: a.asOf,
         wording: a.wording,
         limit: a.limit,
-        min_score: a.min_score,
+        min_score: a.min_score ?? SEMANTIC_FLOOR,
         language: a.language,
         include: a.include,
         filters: a.filters,
@@ -852,7 +860,7 @@ export const tools: ToolDef[] = [
     inputSchema: {
       query: z.string().trim().min(3).max(1000).describe('Natural-language question or description of the legal issue.'),
       limit: z.number().int().min(1).max(100).default(10).describe('Max cases (plan cap: FREE 10, STARTER 20, PROFESSIONAL 50, higher 100). One result per case.'),
-      min_score: z.number().min(0).max(1).optional().describe('Similarity floor. Default ≈0.7 server-side; a lower value (e.g. 0.5) returns more hits, 0 disables it.'),
+      min_score: z.number().min(0).max(1).optional().describe('Similarity floor (default 0.5; 0 disables it).'),
       language: z.enum(SEMANTIC_LANGUAGES).optional().describe('Preferred language (default en).'),
       hyde: z.boolean().optional().describe('LLM rewriting of a terse keyword query for better recall (+1–3 s; 15 credits).'),
       include: z.array(z.literal('text')).optional().describe('["text"] returns each judgment\'s full text (large; bounded by maxChars).'),
@@ -870,14 +878,16 @@ export const tools: ToolDef[] = [
     handler: async (a, client) => {
       const res = await client.semanticCaseLaw(compact({
         query: a.query,
-        limit: a.limit,
-        min_score: a.min_score,
+        // A case can take several hits (judgment, opinion, summary): ask for
+        // more, show `limit` cases. Not with full texts, which are large.
+        limit: a.include?.length ? a.limit : Math.min(100, (a.limit as number) * 3),
+        min_score: a.min_score ?? SEMANTIC_FLOOR,
         language: a.language,
         hyde: a.hyde,
         include: a.include,
         filters: a.filters,
       }));
-      return withNotice(res, budgetHitTexts(shapeCaseLaw(res), a.maxChars ?? 40_000));
+      return withNotice(res, budgetHitTexts(shapeCaseLaw(res, a.limit, a.query), a.maxChars ?? 40_000));
     },
   },
 
